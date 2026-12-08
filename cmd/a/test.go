@@ -80,7 +80,10 @@ func (a *App) cmdTest(args []string) error {
 	origin[0] &^= 15
 	origin[2] &^= 15
 
-	mk := func(fsPath, ext string) func() (string, error) {
+	// 临时文件必须保留原文件名：.mcworld 解析器要求
+	// 「名称@[x,y,z]~[x,y,z].mcworld」，改成 nctest-xxx.mcworld 会直接解析失败。
+	var tempDirs []string
+	mk := func(fsPath string) func() (string, error) {
 		return func() (string, error) {
 			b, err := testdataFS.ReadFile(fsPath)
 			if err != nil {
@@ -89,16 +92,16 @@ func (a *App) cmdTest(args []string) error {
 			if len(b) == 0 {
 				return "", fmt.Errorf("内嵌样例 %s 为空", fsPath)
 			}
-			f, err := os.CreateTemp("", "nctest-*"+ext)
+			dir, err := os.MkdirTemp("", "nctest-*")
 			if err != nil {
 				return "", err
 			}
-			if _, err := f.Write(b); err != nil {
-				f.Close()
+			tempDirs = append(tempDirs, dir)
+			p := filepath.Join(dir, filepath.Base(fsPath))
+			if err := os.WriteFile(p, b, 0o644); err != nil {
 				return "", err
 			}
-			f.Close()
-			return f.Name(), nil
+			return p, nil
 		}
 	}
 	dataOf := func(fsPath string) func() []byte {
@@ -111,13 +114,18 @@ func (a *App) cmdTest(args []string) error {
 		spongePath  = "testdata/核镇.schem"
 	)
 	samples := []testSample{
-		{label: "mcworld（标准建筑）", key: "mcworld", offX: 0, offZ: 0, write: mk(mcworldPath, ".mcworld"), data: dataOf(mcworldPath)},
-		{label: "bdx（小进地铁主城）", key: "bdx", offX: 144, offZ: 0, write: mk(bdxPath, ".bdx"), data: dataOf(bdxPath)},
-		{label: "schematic（hypixelPVP）", key: "schematic", offX: 256, offZ: 0, write: mk(schemPath, ".schematic"), data: dataOf(schemPath)},
-		{label: "schem（Sponge 核镇）", key: "schem", offX: 512, offZ: 0, write: mk(spongePath, ".schem"), data: dataOf(spongePath)},
+		{label: "mcworld（标准建筑）", key: "mcworld", offX: 0, offZ: 0, write: mk(mcworldPath), data: dataOf(mcworldPath)},
+		{label: "bdx（小进地铁主城）", key: "bdx", offX: 144, offZ: 0, write: mk(bdxPath), data: dataOf(bdxPath)},
+		{label: "schematic（hypixelPVP）", key: "schematic", offX: 256, offZ: 0, write: mk(schemPath), data: dataOf(schemPath)},
+		{label: "schem（Sponge 核镇）", key: "schem", offX: 512, offZ: 0, write: mk(spongePath), data: dataOf(spongePath)},
 	}
 
 	a.startImport("test 四格式", func() error {
+		defer func() {
+			for _, d := range tempDirs {
+				_ = os.RemoveAll(d)
+			}
+		}()
 		type loaded struct {
 			Label string
 			V     *building.Volume
