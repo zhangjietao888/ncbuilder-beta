@@ -2,11 +2,11 @@
 # ncbuilder 一键安装
 #
 # Termux 或 Linux 上跑：
-#   curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 #
 # 如果上面那个域名连不上（国内常见），换任一镜像：
-#   curl -fsSL https://cdn.jsdelivr.net/gh/zhangjietao888/ncbuilder@main/install.sh | bash
-#   curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
+#   curl -fsSL https://cdn.jsdelivr.net/gh/zhangjietao888/ncbuilder-beta@main/install.sh | bash
+#   curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 #
 # 装到哪：
 #   Termux   $PREFIX/bin/nc
@@ -20,7 +20,7 @@
 
 set -eu
 
-REPO="zhangjietao888/ncbuilder"
+REPO="zhangjietao888/ncbuilder-beta"
 
 info() { printf '  %s\n' "$*"; }
 warn() { printf '  %s\n' "$*" >&2; }

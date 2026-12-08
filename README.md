@@ -25,15 +25,15 @@ go build -o nbtdiff.exe ./cmd/nbtdiff
 一键安装。三行命令任选一行，哪行能连上就用哪行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 ```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/zhangjietao888/ncbuilder@main/install.sh | bash
+curl -fsSL https://cdn.jsdelivr.net/gh/zhangjietao888/ncbuilder-beta@main/install.sh | bash
 ```
 
 ```bash
-curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
+curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 脚本会自己判断架构、从三个源里挑一个能用的下二进制、解压、装到 PATH。
@@ -41,7 +41,7 @@ curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/zhangjietao888/
 想装指定版本：
 
 ```bash
-NC_VERSION=v1.2.0 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
+NC_VERSION=v1.0.1-beta curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 装到哪：
