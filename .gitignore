@@ -36,3 +36,6 @@ cred.json
 .idea/
 *.swp
 .DS_Store
+# 源码包必需的嵌入资源（上面的通配规则会误伤）
+!internal/netx/cacert.pem
+!cmd/a/testdata/*
