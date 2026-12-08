@@ -985,7 +985,11 @@ func (a *App) repl() {
 			// 导入内嵌的标准建筑 + 导出校验。耗时且会连续导入，
 			// 放后台：可 stop、且不会和后台导入并发。
 			args := append([]string(nil), fields[1:]...)
-			a.startImport("test "+strings.Join(args, " "), func() error { return a.cmdTest(args) })
+			// test 需要先交互问坐标，不能包后台（否则 REPL 抢输入，
+			// 坐标会被当成命令，任务又已被占用）。直接同步跑。
+			if err := a.cmdTest(args); err != nil {
+				fmt.Println("  " + err.Error())
+			}
 		case "reload1", "续导":
 			// 读磁盘断点，把上一份任务接着导完（不重头来）。
 			// 和 load/load1 一样放后台：否则 REPL 被占住（stop 打不进去），

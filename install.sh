@@ -2,11 +2,11 @@
 # ncbuilder 一键安装
 #
 # Termux 或 Linux 上跑：
-#   curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
 #
 # 如果上面那个域名连不上（国内常见），换任一镜像：
-#   curl -fsSL https://cdn.jsdelivr.net/gh/zhangjietao888/ncbuilder-beta@main/install.sh | bash
-#   curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
+#   curl -fsSL https://cdn.jsdelivr.net/gh/zhangjietao888/ncbuilder@main/install.sh | bash
+#   curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
 #
 # 装到哪：
 #   Termux   $PREFIX/bin/nc
@@ -20,7 +20,7 @@
 
 set -eu
 
-REPO="zhangjietao888/ncbuilder-beta"
+REPO="zhangjietao888/ncbuilder"
 
 info() { printf '  %s\n' "$*"; }
 warn() { printf '  %s\n' "$*" >&2; }
@@ -148,3 +148,13 @@ echo
 info "用法："
 info "  $name               交互引导进服"
 info "  $name --help        看参数"
+
+# 清理旧版本：只删「确认是我们的程序」且不是刚安装的（1 分钟内）的文件
+for _d in "${PREFIX:-}/bin" "$HOME/.local/bin" "/usr/local/bin"; do
+  [ -d "$_d" ] || continue
+  for _f in "$_d/nc" "$_d/ncbuilder" "$_d/nc.bak" "$_d/ncbuilder.old"; do
+    [ -f "$_f" ] || continue
+    grep -aq "我的世界机器人客户端" "$_f" 2>/dev/null || continue
+    find "$_f" -mmin +1 -delete 2>/dev/null || true
+  done
+done
