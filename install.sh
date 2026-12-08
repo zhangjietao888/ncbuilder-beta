@@ -153,10 +153,16 @@ info "  $name --help        看参数"
 _new="$(readlink -f "$dest/$name" 2>/dev/null || echo "$dest/$name")"
 for _d in "${PREFIX:-}/bin" "$HOME/.local/bin" "/usr/local/bin"; do
   [ -d "$_d" ] || continue
-  for _f in "$_d/nc" "$_d/ncbuilder" "$_d/nc.bak" "$_d/ncbuilder.old" "$_d/nc.old"; do
+  for _f in "$_d/nc" "$_d/ncbuilder" "$_d/nc.bak" "$_d/ncbuilder.bak" "$_d/nc.old" "$_d/ncbuilder.old"; do
     [ -f "$_f" ] || continue
     [ "$(readlink -f "$_f" 2>/dev/null || echo "$_f")" = "$_new" ] && continue
-    grep -aq "我的世界机器人客户端" "$_f" 2>/dev/null || continue
-    rm -f "$_f" && info "已删除旧版本：$_f"
+    case "$_f" in
+      *.bak|*.old)
+        # 备份文件是我们安装脚本产生的，无论内容一律删除
+        rm -f "$_f" && info "已删除旧备份：$_f" ;;
+      *)
+        grep -aq "我的世界机器人客户端" "$_f" 2>/dev/null || continue
+        rm -f "$_f" && info "已删除旧版本：$_f" ;;
+    esac
   done
 done
