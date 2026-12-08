@@ -17,6 +17,7 @@ package main
 //       missing / extra / diff 全为 0 才输出 ok。
 
 import (
+	"embed"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,6 +27,11 @@ import (
 	"nc/internal/assets"
 	"nc/internal/building"
 )
+
+// 四份样例编进二进制（cmd/a/testdata 下），不再依赖外部 assets 目录。
+//
+//go:embed testdata/*
+var testdataFS embed.FS
 
 type testSample struct {
 	label string
@@ -43,9 +49,6 @@ func (a *App) cmdTest(args []string) error {
 		switch strings.ToLower(args[0]) {
 		case "mcworld", "bdx", "schematic", "schem":
 			only = strings.ToLower(args[0])
-			if only == "schem" {
-				only = "schematic"
-			}
 			args = args[1:]
 		}
 	}
@@ -57,7 +60,7 @@ func (a *App) cmdTest(args []string) error {
 	} else if len(args) == 1 && strings.EqualFold(args[0], "here") {
 		raw = "~ ~ ~"
 	} else {
-		fmt.Println("  要把内嵌建筑导入到哪里？（三种格式挨着摆放，导完会合并导出并自检）")
+		fmt.Println("  要把内嵌建筑导入到哪里？（四种格式挨着摆放，导完会逐份+合并导出并自检）")
 		fmt.Println("  输入坐标：x y z（支持 ~ 表示相对当前位置；直接回车 = 当前位置）")
 		fmt.Print("  坐标> ")
 		raw = strings.TrimSpace(a.ask())
@@ -77,19 +80,44 @@ func (a *App) cmdTest(args []string) error {
 	origin[0] &^= 15
 	origin[2] &^= 15
 
-	// 先报内嵌资源的完整性（大小 + SHA-256 前 12 位）：
-	// 换机器/换构建后一眼就能看出内嵌的建筑有没有变样。
-	for _, info := range assets.Manifest() {
-		fmt.Printf("  内嵌 %-20s %8.1f MB  sha256=%s...\n", info.Name, float64(info.Size)/1048576, info.SHA256[:12])
+	mk := func(fsPath, ext string) func() (string, error) {
+		return func() (string, error) {
+			b, err := testdataFS.ReadFile(fsPath)
+			if err != nil {
+				return "", err
+			}
+			if len(b) == 0 {
+				return "", fmt.Errorf("内嵌样例 %s 为空", fsPath)
+			}
+			f, err := os.CreateTemp("", "nctest-*"+ext)
+			if err != nil {
+				return "", err
+			}
+			if _, err := f.Write(b); err != nil {
+				f.Close()
+				return "", err
+			}
+			f.Close()
+			return f.Name(), nil
+		}
 	}
-
+	dataOf := func(fsPath string) func() []byte {
+		return func() []byte { b, _ := testdataFS.ReadFile(fsPath); return b }
+	}
+	const (
+		mcworldPath = "testdata/Standard_Attack_Sample5@[0,-64,0]~[133,-58,54].mcworld"
+		bdxPath     = "testdata/色盲派对精美版.bdx"
+		schemPath   = "testdata/hypixelPVP1.schematic"
+		spongePath  = "testdata/核镇.schem"
+	)
 	samples := []testSample{
-		{label: "mcworld（标准建筑）", key: "mcworld", offX: 0, offZ: 0, write: assets.WriteSample5, data: func() []byte { return assets.Sample5 }},
-		{label: "bdx（小进地铁主城）", key: "bdx", offX: 144, offZ: 0, write: assets.WriteSubwayBDX, data: func() []byte { return assets.SubwayBDX }},
-		{label: "schematic（龙和烟花）", key: "schematic", offX: 256, offZ: 0, write: assets.WriteDragonSchematic, data: func() []byte { return assets.DragonSchematic }},
+		{label: "mcworld（标准建筑）", key: "mcworld", offX: 0, offZ: 0, write: mk(mcworldPath, ".mcworld"), data: dataOf(mcworldPath)},
+		{label: "bdx（小进地铁主城）", key: "bdx", offX: 144, offZ: 0, write: mk(bdxPath, ".bdx"), data: dataOf(bdxPath)},
+		{label: "schematic（hypixelPVP）", key: "schematic", offX: 256, offZ: 0, write: mk(schemPath, ".schematic"), data: dataOf(schemPath)},
+		{label: "schem（Sponge 核镇）", key: "schem", offX: 512, offZ: 0, write: mk(spongePath, ".schem"), data: dataOf(spongePath)},
 	}
 
-	a.startImport("test 三格式", func() error {
+	a.startImport("test 四格式", func() error {
 		type loaded struct {
 			Label string
 			V     *building.Volume
@@ -142,6 +170,35 @@ func (a *App) cmdTest(args []string) error {
 
 		if len(done) == 0 {
 			return nil
+		}
+
+		// (4a) 每份单独导出，确认导出文件存在且非空
+		perDir, err := os.MkdirTemp("", "nc-test-per-")
+		if err != nil {
+			return fmt.Errorf("建临时目录失败: %w", err)
+		}
+		defer os.RemoveAll(perDir)
+		for i, d := range done {
+			name := fmt.Sprintf("nctest%d", i+1)
+			x1, y1, z1 := d.OffX, origin[1], d.OffZ
+			x2 := d.OffX + d.V.Width - 1
+			y2 := origin[1] + d.V.Height - 1
+			z2 := d.OffZ + d.V.Length - 1
+			if err := a.cmdExport([]string{name, strconv.Itoa(x1), strconv.Itoa(y1), strconv.Itoa(z1),
+				strconv.Itoa(x2), strconv.Itoa(y2), strconv.Itoa(z2), perDir}); err != nil {
+				return fmt.Errorf("%s 单独导出失败: %w", d.Label, err)
+			}
+			ents, _ := os.ReadDir(perDir)
+			found := false
+			for _, e := range ents {
+				if info, ierr := e.Info(); ierr == nil && strings.HasPrefix(e.Name(), name) && strings.HasSuffix(strings.ToLower(e.Name()), ".mcworld") && info.Size() > 0 {
+					found = true
+				}
+			}
+			if !found {
+				return fmt.Errorf("%s 单独导出文件缺失或为空", d.Label)
+			}
+			fmt.Printf("  单独导出 %s -> %s.mcworld 检查通过\n", d.Label, name)
 		}
 
 		// (4) 合并导出成一份
@@ -264,7 +321,7 @@ func (a *App) parseOrigin(raw string) ([3]int, error) {
 	}
 	p := a.knownPos()
 	px, py, pz := p[0], p[1], p[2]
-	if !a.hasKnownPos() {
+	if !a.hasKnownPos() && strings.Contains(raw, "~") {
 		fmt.Println("  还没记录过位置：请先 /tp @s <x> <y> <z> 一次，或直接给绝对坐标")
 	}
 	fmt.Printf("  （~ 基准位置：%.2f %.2f %.2f）\n", px, py, pz)
