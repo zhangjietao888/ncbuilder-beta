@@ -16,7 +16,6 @@ package naccount
 //	PackMessage = VarInt(server_id) || 0x00 || len(method) || method || json
 
 import (
-	"nc/internal/netx"
 	"crypto/aes"
 	"crypto/rand"
 	"crypto/rsa"
@@ -26,10 +25,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"nc/internal/netx"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -82,7 +83,62 @@ const linkListURL = "https://g79.update.netease.com/linkserver_obt.list"
 //
 // 节点会下线（我们原来写死的 115.236.112.175 现在已不在列表里），
 // 所以每次都要刷新。
+var (
+	linkHostsMu     sync.Mutex
+	linkHostsAt     time.Time
+	linkHostsCached [][2]any
+	linkPrefetching bool
+)
+
+// PrefetchLinkHosts 提前拉一次节点列表（和 EnterServer 并发），省掉启动时的等待。
+func PrefetchLinkHosts() {
+	linkHostsMu.Lock()
+	stale := time.Since(linkHostsAt) > 3*time.Minute
+	if !stale || linkPrefetching {
+		linkHostsMu.Unlock()
+		return
+	}
+	linkPrefetching = true
+	linkHostsMu.Unlock()
+	go func() {
+		out := fetchLinkHosts()
+		if len(out) > 0 {
+			linkHostsMu.Lock()
+			linkHostsCached = out
+			linkHostsAt = time.Now()
+			linkHostsMu.Unlock()
+		}
+		linkHostsMu.Lock()
+		linkPrefetching = false
+		linkHostsMu.Unlock()
+	}()
+}
+
 func refreshLinkHosts() [][2]any {
+	linkHostsMu.Lock()
+	if time.Since(linkHostsAt) < 3*time.Minute && len(linkHostsCached) > 0 {
+		out := linkHostsCached
+		linkHostsMu.Unlock()
+		return out
+	}
+	linkHostsMu.Unlock()
+	out := fetchLinkHosts()
+	if len(out) > 0 {
+		linkHostsMu.Lock()
+		linkHostsCached = out
+		linkHostsAt = time.Now()
+		linkHostsMu.Unlock()
+		return out
+	}
+	linkHostsMu.Lock()
+	defer linkHostsMu.Unlock()
+	if len(linkHostsCached) > 0 {
+		return linkHostsCached
+	}
+	return linkHosts
+}
+
+func fetchLinkHosts() [][2]any {
 	cl := netx.Client(10 * time.Second)
 	req, err := http.NewRequest(http.MethodGet, linkListURL, nil)
 	if err != nil {

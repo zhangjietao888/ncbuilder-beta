@@ -1,12 +1,12 @@
 package naccount
 
 import (
-	"nc/internal/netx"
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"nc/internal/netx"
 	"net/http"
 	"os"
 	"strings"
@@ -146,11 +146,30 @@ func RealDisplayName(uid, token string) string {
 }
 
 // Chain 用 uid + user-token 换登录链
+
+// StepEvent 登录过程中的一个步骤（名称 + 耗时）
+type StepEvent struct {
+	Name string
+	Dur  time.Duration
+	Note string
+}
+
+// StepHook 登录步骤回调（cmd/a 用来打印每一步耗时）
+var StepHook func(StepEvent)
+
+func step(name string, start time.Time, note string) {
+	if StepHook != nil {
+		StepHook(StepEvent{Name: name, Dur: time.Since(start), Note: note})
+	}
+}
+
 func Chain(uid, token, clientKeyB64, displayName, serverID string) (string, error) {
 	// authentication-v2 之前必须先绑一次 link 会话，否则会被拒（HTTP 400）
+	ts := time.Now()
 	if err := EnsureLinkSession(uid, token); err != nil {
 		return "", fmt.Errorf("绑定 link 会话失败：%w", err)
 	}
+	step("绑定 link 会话", ts, "")
 	first := md5Hex(token)
 	type auth2Req struct {
 		Bit           string `json:"bit"`
@@ -195,6 +214,7 @@ func Chain(uid, token, clientKeyB64, displayName, serverID string) (string, erro
 		return "", err
 	}
 	// auth2 偶发 500（服务端内部错误，带 Ntes-Trace-Id），重试几次通常能过
+	ts = time.Now()
 	var st int
 	var resp string
 	for try := 1; try <= 4; try++ {
@@ -210,10 +230,11 @@ func Chain(uid, token, clientKeyB64, displayName, serverID string) (string, erro
 			break
 		}
 		if try < 4 {
-			fmt.Printf("   auth2 第 %d 次返回 %d，2 秒后重试...\n", try, st)
-			time.Sleep(2 * time.Second)
+			fmt.Printf("   auth2 第 %d 次返回 %d，800ms 后重试...\n", try, st)
+			time.Sleep(800 * time.Millisecond)
 		}
 	}
+	step("请求 authentication-v2", ts, fmt.Sprintf("HTTP %d", st))
 	if st != 200 {
 		// 空响应体的 400 = 网易网关拦下（业务层根本没执行），只能等
 		if st == 400 && strings.TrimSpace(resp) == "" {
@@ -242,6 +263,8 @@ type AddrResult struct {
 
 // EnterServer 获取服务器地址（pwd 为空表示无密码）
 func EnterServer(serverID, uid, token, pwd string) (*AddrResult, error) {
+	ts := time.Now()
+	defer func() { step("请求进服地址", ts, "") }()
 	first := md5Hex(token)
 	// 官方抓包里是 {"server_id": "...", "pwd": ""}（冒号后带空格），照抄
 	body := fmt.Sprintf(`{"server_id": %q, "pwd": %q}`, serverID, pwd)

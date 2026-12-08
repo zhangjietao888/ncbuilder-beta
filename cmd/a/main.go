@@ -663,12 +663,15 @@ func (a *App) connect() (*dial.Conn, error) {
 	fmt.Sscanf(uid, "%d", &uidNum)
 
 	// 从链里解出身份（dial 需要）
+	tID := time.Now()
 	identity, ierr := identityFromChain(chain, a.displayName)
 	if ierr != nil {
 		return nil, ierr
 	}
+	fmt.Printf("  · %-26s %6d ms\n", "解析登录链身份", time.Since(tID).Milliseconds())
 
 	fmt.Println("  正在连接服务器...")
+	tDial := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	conn, err := dial.Dial(ctx, dial.Options{
@@ -705,6 +708,7 @@ func (a *App) connect() (*dial.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("连接失败：%w", err)
 	}
+	fmt.Printf("  · %-26s %6d ms\n", "连接服务器(握手)", time.Since(tDial).Milliseconds())
 	return conn, nil
 }
 
@@ -1562,6 +1566,19 @@ func (a *App) acquireChain(uid, token, pub, serverID string) (string, string, er
 		}
 		return resp.ChainInfo, addr, nil
 	}
+
+	// 节点列表提前并发拉取（和取地址同时进行），避免 link 握手前多等一个 HTTP RTT。
+	naccount.PrefetchLinkHosts()
+	// 每一步都打印耗时，方便定位到底慢在哪一段。
+	prevHook := naccount.StepHook
+	naccount.StepHook = func(e naccount.StepEvent) {
+		note := ""
+		if e.Note != "" {
+			note = "  " + e.Note
+		}
+		fmt.Printf("  · %-26s %6d ms%s\n", e.Name, e.Dur.Milliseconds(), note)
+	}
+	defer func() { naccount.StepHook = prevHook }()
 
 	// 「换链」和「取地址」是两个独立的 HTTP 请求，串行做等于白等一个 RTT。
 	// 先并发发起取地址，再去换链，最后统一收结果（失败时结果丢弃即可）。
