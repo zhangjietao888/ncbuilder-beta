@@ -510,14 +510,20 @@ func (a *App) join() error {
 	// 我们以前完全没有这一步，怀疑这就是服务端不把连接当正常玩家的原因。
 	// 开关：NC_NO_GAMESTART=1 关闭（对照实验用）。
 	if os.Getenv("NC_NO_GAMESTART") == "" && a.cred != nil && a.cred.UID != "" {
-		gp := naccount.GameStartPayload(a.cred.ServerID, a.serverCode, "", "", 1)
-		if out, gerr := naccount.LinkSendGameStart(a.cred.UID, a.cred.Token, "GameStart", gp, 0); gerr != nil {
-			fmt.Printf("  GameStart 上报失败（不影响连接）：%v\n", gerr)
-		} else if os.Getenv("NC_LOG_GAMESTART") != "" {
-			fmt.Printf("  GameStart 已上报：%s\n", truncStr(out, 120))
-		} else {
-			fmt.Println("  GameStart 已上报")
-		}
+		// GameStart 只是「上报在线状态」的旁路请求，慢的时候会白等几秒。
+		// 连接已经建立，这里放到后台发，绝不阻塞进服。
+		cred := *a.cred
+		gp := naccount.GameStartPayload(cred.ServerID, a.serverCode, "", "", 1)
+		go func() {
+			out, gerr := naccount.LinkSendGameStart(cred.UID, cred.Token, "GameStart", gp, 0)
+			if gerr != nil {
+				fmt.Printf("  GameStart 上报失败（不影响连接）：%v\n", gerr)
+			} else if os.Getenv("NC_LOG_GAMESTART") != "" {
+				fmt.Printf("  GameStart 已上报：%s\n", truncStr(out, 120))
+			} else {
+				fmt.Println("  GameStart 已上报")
+			}
+		}()
 	}
 
 	fmt.Printf("\n  已进服（机器人名字：%s），等待 %d 秒让世界加载稳定...\n",
@@ -1557,21 +1563,38 @@ func (a *App) acquireChain(uid, token, pub, serverID string) (string, string, er
 		return resp.ChainInfo, addr, nil
 	}
 
+	// 「换链」和「取地址」是两个独立的 HTTP 请求，串行做等于白等一个 RTT。
+	// 先并发发起取地址，再去换链，最后统一收结果（失败时结果丢弃即可）。
+	type enterResult struct {
+		host string
+		err  error
+	}
+	enterCh := make(chan enterResult, 1)
+	if a.addrOverride == "" {
+		go func() {
+			addr, aerr := naccount.EnterServer(serverID, uid, token, a.serverPass)
+			if aerr != nil {
+				enterCh <- enterResult{err: aerr}
+				return
+			}
+			enterCh <- enterResult{host: fmt.Sprintf("%s:%d", addr.Host, addr.Port)}
+		}()
+	}
+
 	fmt.Println("  正在获取登录链...")
 	chain, err := naccount.Chain(uid, token, pub, a.displayName, serverID)
 	if err == nil {
-		fmt.Println("  正在获取服务器地址...")
 		if a.addrOverride != "" {
 			fmt.Printf("  （用 -addr 覆盖：%s）\n", a.addrOverride)
 			return chain, a.addrOverride, nil
 		}
-		addr, aerr := naccount.EnterServer(serverID, uid, token, a.serverPass)
-		if aerr != nil {
-			return "", "", fmt.Errorf("取地址失败：%w", aerr)
+		fmt.Println("  正在获取服务器地址...")
+		er := <-enterCh
+		if er.err != nil {
+			return "", "", fmt.Errorf("取地址失败：%w", er.err)
 		}
-		full := fmt.Sprintf("%s:%d", addr.Host, addr.Port)
-		fmt.Printf("  地址 %s\n", full)
-		return chain, full, nil
+		fmt.Printf("  地址 %s\n", er.host)
+		return chain, er.host, nil
 	}
 
 	// 换链失败：能复用缓存就复用
@@ -2492,6 +2515,7 @@ func (a *App) runMCCommand(cmd string) {
 		fmt.Printf("  （回执耗时 %d ms）\n", elapsed.Milliseconds())
 	}
 }
+
 // currentNotifyFormat 返回当前使用的游戏内文案模板
 func (a *App) currentNotifyFormat() string {
 	if a.notifyFormat != "" {
