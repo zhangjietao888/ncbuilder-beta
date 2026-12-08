@@ -1,7 +1,7 @@
-# nc 1.0.1 beta 说明
+# nc 1.0.2 beta 说明
 
 ## 版本
-- 客户端启动横幅与 `--version`：`nc 1.0.1 beta`
+- 客户端启动横幅与 `--version`：`nc 1.0.2 beta`
 - 本仓库为 beta 线；正式版基线代码为对比对象
 
 ## 安装（Termux / Linux）
