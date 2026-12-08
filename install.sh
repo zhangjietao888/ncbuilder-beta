@@ -20,7 +20,7 @@
 
 set -eu
 
-REPO="zhangjietao888/ncbuilder-beta-beta"
+REPO="zhangjietao888/ncbuilder-beta"
 
 info() { printf '  %s\n' "$*"; }
 warn() { printf '  %s\n' "$*" >&2; }
