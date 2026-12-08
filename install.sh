@@ -2,11 +2,11 @@
 # ncbuilder 一键安装
 #
 # Termux 或 Linux 上跑：
-#   curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 #
 # 如果上面那个域名连不上（国内常见），换任一镜像：
-#   curl -fsSL https://cdn.jsdelivr.net/gh/zhangjietao888/ncbuilder@main/install.sh | bash
-#   curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
+#   curl -fsSL https://cdn.jsdelivr.net/gh/zhangjietao888/ncbuilder-beta@main/install.sh | bash
+#   curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 #
 # 装到哪：
 #   Termux   $PREFIX/bin/nc
@@ -20,7 +20,7 @@
 
 set -eu
 
-REPO="zhangjietao888/ncbuilder"
+REPO="zhangjietao888/ncbuilder-beta-beta"
 
 info() { printf '  %s\n' "$*"; }
 warn() { printf '  %s\n' "$*" >&2; }
@@ -115,8 +115,8 @@ fi
 name="nc"
 if [ -e "$dest/nc" ]; then
     if "$dest/nc" --help 2>&1 | grep -q "我的世界"; then
-        mv "$dest/nc" "$dest/nc.bak"
-        info "旧版已备份为 nc.bak"
+        rm -f "$dest/nc"
+        info "旧版本已删除（直接覆盖安装）"
     else
         name="ncbuilder"
         info "$dest/nc 是系统自带的（多半是 netcat），改装成 ncbuilder"
@@ -149,12 +149,14 @@ info "用法："
 info "  $name               交互引导进服"
 info "  $name --help        看参数"
 
-# 清理旧版本：只删「确认是我们的程序」且不是刚安装的（1 分钟内）的文件
+# 清理旧版本：立刻删掉所有「确认是我们的程序」的旧文件，只保留本次安装的
+_new="$(readlink -f "$dest/$name" 2>/dev/null || echo "$dest/$name")"
 for _d in "${PREFIX:-}/bin" "$HOME/.local/bin" "/usr/local/bin"; do
   [ -d "$_d" ] || continue
-  for _f in "$_d/nc" "$_d/ncbuilder" "$_d/nc.bak" "$_d/ncbuilder.old"; do
+  for _f in "$_d/nc" "$_d/ncbuilder" "$_d/nc.bak" "$_d/ncbuilder.old" "$_d/nc.old"; do
     [ -f "$_f" ] || continue
+    [ "$(readlink -f "$_f" 2>/dev/null || echo "$_f")" = "$_new" ] && continue
     grep -aq "我的世界机器人客户端" "$_f" 2>/dev/null || continue
-    find "$_f" -mmin +1 -delete 2>/dev/null || true
+    rm -f "$_f" && info "已删除旧版本：$_f"
   done
 done
