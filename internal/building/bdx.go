@@ -231,7 +231,7 @@ func OpenBDX(raw []byte) (*Volume, error) {
 		if err != nil {
 			return nil, err
 		}
-		bools := make([]bool, 5)
+		bools := make([]bool, 4)
 		for i := range bools {
 			v, err := r.u8()
 			if err != nil {
@@ -262,7 +262,7 @@ func OpenBDX(raw []byte) (*Volume, error) {
 		if err := r.skip(4); err != nil {
 			return err
 		}
-		return r.skip(5)
+		return r.skip(4)
 	}
 
 	trace := os.Getenv("NC_BDX_DEBUG") != ""

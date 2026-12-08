@@ -120,6 +120,23 @@ func (a *App) cmdTest(args []string) error {
 		{label: "schem（Sponge 核镇）", key: "schem", offX: 512, offZ: 0, write: mk(spongePath), data: dataOf(spongePath)},
 	}
 
+	// 导入前先离线预检四份样例能否解析，坏样例立刻报错（避免连上服才发现格式不支持）。
+	for _, s := range samples {
+		if only != "" && s.key != only {
+			continue
+		}
+		path, err := s.write()
+		if err != nil {
+			return fmt.Errorf("%s 展开失败: %w", s.label, err)
+		}
+		v, err := building.Open(path)
+		_ = os.RemoveAll(filepath.Dir(path))
+		if err != nil {
+			return fmt.Errorf("样例预检失败（%s）：%v", s.label, err)
+		}
+		fmt.Printf("  预检 %-22s %dx%dx%d\n", s.label, v.Width, v.Height, v.Length)
+	}
+
 	a.startImport("test 四格式", func() error {
 		defer func() {
 			for _, d := range tempDirs {
