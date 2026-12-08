@@ -1,0 +1,39 @@
+{
+ "host": "g79obtapigtcoregray.minecraft.cn",
+ "path": "/pe-authentication",
+ "const_prefix": "3.10.5.301327393dfdf6f78831f80a7e6aa305b212273.10.21.3026960cf500e9b9fcb7ea2903037d1f8e13992b3e7ca013bb30a74d822579860c042b",
+ "engine_version": "3.10.5.301327",
+ "patch_version": "3.10.21.302696",
+ "pay_channel": "dashen_cloudgame",
+ "extra_param": "extra",
+ "sa_data": "{\"app_channel\":\"netease\",\"app_ver\":\"3.10.21.302696\",\"core_num\":\"8\",\"cpu_digit\":\"64\",\"cpu_hz\":\"3033600\",\"cpu_name\":\"\",\"device_height\":\"3392\",\"device_model\":\"OPPO OPD2511\",\"device_width\":\"2400\",\"disk\":\"\",\"emulator\":0,\"first_udid\":\"b3e4c2da9ad55926\",\"is_guest\":0,\"launcher_type\":\"PE_C++\",\"mac_addr\":\"02:00:00:00:00:00\",\"network\":\"CHANNEL_UNKNOW\",\"os_name\":\"android\",\"os_ver\":\"17\",\"ram\":16187596800,\"rom\":491516915712,\"root\":false,\"sdk_ver\":\"5.16.0\",\"start_type\":\"default\",\"tdid\":\"\",\"udid\":\"b3e4c2da9ad55926\"}\n",
+ "sauth_json": {
+  "access_token": "",
+  "aim_info": "{\"aim\":\"120.239.72.230\",\"country\":\"CN\",\"tz\":\"+0800\",\"tzid\":\"Asia\\/Shanghai\",\"celluar_ip\":\"\",\"operator\":\"\",\"is_vpn_enabled\":true}",
+  "app_channel": "netease",
+  "client_login_sn": "",
+  "deviceid": "amawv7aac7uh2sdo-d",
+  "gameid": "x19",
+  "get_access_token": 1,
+  "ip": "120.239.72.230",
+  "is_unisdk_guest": 0,
+  "login_channel": "netease",
+  "platform": "ad",
+  "sdk_version": "5.16.0",
+  "sdkuid": "",
+  "sessionid": "",
+  "source_app_channel": "netease",
+  "source_platform": "ad",
+  "sdklog": "",
+  "step": 0,
+  "step2": 0,
+  "tdid": "",
+  "udid": "b3e4c2da9ad55926"
+ },
+ "headers": {
+  "accept-encoding": "gzip",
+  "user-agent": "libhttpclient/1.0.0.0",
+  "content-type": "application/json",
+  "content-length": "<hex 密文长度，由 net/http 自动写>"
+ }
+}

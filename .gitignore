@@ -1,0 +1,38 @@
+# 编译产物
+*.exe
+*.exe~
+nc
+/nc.exe
+*.test
+*.out
+
+# 测试数据与探针（体积大、含具体建筑）
+.probe/
+*.mcworld
+*.schematic
+*.mcstructure
+*.bdx
+internal/assets/*.mcworld
+internal/assets/*.schematic
+internal/assets/*.bdx
+
+# 运行时产物
+*.log
+_in_*.txt
+_resume_*.ps1
+_rr_*.ps1
+_rs_*.ps1
+记忆档案-*.md
+
+# 凭据
+*.keystore
+*.pem
+chain.json
+client_key.pem
+cred.json
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+.DS_Store
