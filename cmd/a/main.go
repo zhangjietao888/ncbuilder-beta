@@ -468,17 +468,20 @@ func (a *App) ensureServer() error {
 	// 直接回车就把命令行给的密码覆盖成空 -- 服务器设了密码时会一直进不去。
 	if a.serverPass == "" {
 		if cached := naccount.CachedServerPassword(a.serverCode); cached != "" {
-			a.serverPass = cached
-			fmt.Printf("  租赁服密码：用上次记住的（%s）\n", strings.Repeat("*", len(cached)))
-		}
-	}
-	if a.serverPass != "" {
-		// 命令行/缓存已有，跳过询问
-	} else {
-		fmt.Print("  租赁服密码（没密码直接回车）：")
-		pwd := a.ask()
-		if pwd != "" {
-			a.serverPass = pwd
+			// 记住的密码也要给用户一个明确的选择，不能默默拿来用
+			fmt.Printf("  使用上次记住的租赁服密码（%s）？（y/n，回车 = y）：", strings.Repeat("*", len(cached)))
+			ans := strings.ToLower(strings.TrimSpace(a.ask()))
+			switch ans {
+			case "", "y", "yes":
+				a.serverPass = cached
+				fmt.Println("  OK：使用记住的服务器密码")
+			default:
+				fmt.Print("  租赁服密码（没密码直接回车）：")
+				a.serverPass = a.ask()
+			}
+		} else {
+			fmt.Print("  租赁服密码（没密码直接回车）：")
+			a.serverPass = a.ask()
 		}
 	}
 	// 记住这次用的密码，下次不再问
