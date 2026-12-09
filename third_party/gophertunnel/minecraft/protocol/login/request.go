@@ -144,6 +144,16 @@ func Parse(request []byte, verifier *oidc.IDTokenVerifier) (IdentityData, Client
 		iData, key, authenticated = legacyID, legacyKey, legacyAuthed
 	}
 
+	// 网易登录链的 chain[0] x5u 不一定是客户端临时公钥；真正的客户端 ECDH 公钥在
+	// ClientData token 的 x5u 头里，这里优先用它（否则服务端算出的共享密钥会和客户端不一致）。
+	if tok, err := jwt.ParseSigned(req.RawToken, []jose.SignatureAlgorithm{jose.ES384}); err == nil {
+		if raw, ok := tok.Headers[0].ExtraHeaders["x5u"]; ok {
+			newKey := &ecdsa.PublicKey{}
+			if err := parseAsKey(raw, newKey); err == nil {
+				key = newKey
+			}
+		}
+	}
 	if err := parseFullClaim(req.RawToken, key, &cData); err != nil {
 		return iData, cData, res, fmt.Errorf("parse client data: %w", err)
 	}
@@ -181,8 +191,6 @@ func parseLegacyChain(chain []string, now time.Time) (IdentityData, *ecdsa.Publi
 		identityClaims identityClaims
 		authenticated  bool
 	)
-	iss := "Mojang"
-
 	switch len(chain) {
 	case 1:
 		// Player was not authenticated with XBOX Live, meaning the one token in here is self-signed.
@@ -206,18 +214,17 @@ func parseLegacyChain(chain []string, now time.Time) (IdentityData, *ecdsa.Publi
 		if err := parseFullClaim(chain[1], key, &c); err != nil {
 			return IdentityData{}, nil, false, fmt.Errorf("parse token 1: %w", err)
 		}
-		if err := c.Validate(jwt.Expected{Time: now, Issuer: iss}); err != nil {
+		// 网易登录链的 issuer 不是 Mojang，这里只校验时间/签名，不校验 issuer。
+		if err := c.Validate(jwt.Expected{Time: now}); err != nil {
 			return IdentityData{}, nil, false, fmt.Errorf("validate token 1: %w", err)
 		}
 		if err := parseFullClaim(chain[2], key, &identityClaims); err != nil {
 			return IdentityData{}, nil, false, fmt.Errorf("parse token 2: %w", err)
 		}
-		if err := identityClaims.Validate(jwt.Expected{Time: now, Issuer: iss}); err != nil {
+		if err := identityClaims.Validate(jwt.Expected{Time: now}); err != nil {
 			return IdentityData{}, nil, false, fmt.Errorf("validate token 2: %w", err)
 		}
-		if authenticated != (identityClaims.ExtraData.XUID != "") {
-			return IdentityData{}, nil, false, fmt.Errorf("identity data must have an XUID when logged into XBOX Live only")
-		}
+		// 网易链是网易自己签发的，不是 Mojang 密钥，不能用原版 authenticated/XUID 一致性校验。
 	default:
 		return IdentityData{}, nil, false, fmt.Errorf("unexpected login chain length %v", len(chain))
 	}

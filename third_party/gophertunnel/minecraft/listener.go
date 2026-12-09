@@ -5,12 +5,14 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -182,6 +184,11 @@ func (cfg ListenConfig) Listen(network string, address string) (*Listener, error
 	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generating ECDSA key: %w", err)
+	}
+	if dumpPath := os.Getenv("NC_LISTENER_KEY"); dumpPath != "" {
+		if der, err := x509.MarshalPKCS8PrivateKey(key); err == nil {
+			_ = os.WriteFile(dumpPath, der, 0o600)
+		}
 	}
 	listener := &Listener{
 		cfg:      cfg,

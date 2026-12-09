@@ -88,8 +88,25 @@ func (a *App) cmdProbe(args []string) error {
 	doEdit := false
 	writeOnly := false
 	textFile := ""
+	fatalder := false
+	clickName := ""
+	waitOverride := 0
 	for i := 3; i < len(args); i++ {
 		switch args[i] {
+		case "--fatalder":
+			fatalder = true
+		case "--name":
+			if i+1 < len(args) {
+				clickName = args[i+1]
+				i++
+			}
+		case "--wait":
+			if i+1 < len(args) {
+				if n, e := strconv.Atoi(args[i+1]); e == nil && n > 0 {
+					waitOverride = n
+				}
+				i++
+			}
 		case "--face":
 			if i+1 < len(args) {
 				if n, e := strconv.Atoi(args[i+1]); e == nil {
@@ -164,8 +181,11 @@ func (a *App) cmdProbe(args []string) error {
 	time.Sleep(300 * time.Millisecond)
 	dump("点击前基线")
 
-	if os.Getenv("NC_CLICK_FATALDER") != "" {
-		name := os.Getenv("NC_CLICK_NAME")
+	if fatalder || os.Getenv("NC_CLICK_FATALDER") != "" {
+		name := clickName
+		if name == "" {
+			name = os.Getenv("NC_CLICK_NAME")
+		}
 		if name == "" {
 			name = "minecraft:chest"
 		}
@@ -185,7 +205,9 @@ func (a *App) cmdProbe(args []string) error {
 	fmt.Println("  已发 ClickBlock（face=1 上表面）")
 	// 服务端慢的时候 ContainerOpen/OpenSign 可能十几秒才来，等待时间可配
 	waitMS := 2500
-	if v := os.Getenv("NC_CLICK_WAIT_MS"); v != "" {
+	if waitOverride > 0 {
+		waitMS = waitOverride
+	} else if v := os.Getenv("NC_CLICK_WAIT_MS"); v != "" {
 		if n, e := strconv.Atoi(v); e == nil && n > 0 {
 			waitMS = n
 		}

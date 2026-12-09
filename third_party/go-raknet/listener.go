@@ -224,6 +224,10 @@ func (listener *Listener) listen() {
 		} else if n == 0 || listener.sec.blocked(addr) {
 			continue
 		}
+		if n > 0 {
+			hexPreview := b[:min(n, 48)]
+			listener.conf.ErrorLog.Debug("rx datagram", "id", fmt.Sprintf("0x%02x", b[0]), "len", n, "raddr", addrToStr(addr), "hex", fmt.Sprintf("%x", hexPreview))
+		}
 		if err = listener.handle(b[:n], addr); err != nil && !errors.Is(err, net.ErrClosed) {
 			listener.conf.ErrorLog.Error("handle packet: "+err.Error(), "raddr", addrToStr(addr), "block-duration", max(0, listener.conf.BlockDuration))
 			listener.sec.block(addr)

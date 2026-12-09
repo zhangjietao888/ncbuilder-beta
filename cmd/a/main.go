@@ -18,7 +18,9 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -673,6 +675,28 @@ func (a *App) connect() (*dial.Conn, error) {
 	}
 	fmt.Printf("  · %-26s %6d ms\n", "解析登录链身份", time.Since(tID).Milliseconds())
 
+	if savePath := os.Getenv("NC_SAVE_CHAIN"); savePath != "" {
+		keyDER, kerr := x509.MarshalPKCS8PrivateKey(key)
+		if kerr == nil {
+			payload := map[string]any{
+				"chain": chain, "address": full, "uid": uidNum,
+				"display_name": a.displayName,
+				"identity": map[string]any{
+					"DisplayName": identity.DisplayName, "Identity": identity.Identity,
+					"XUID": identity.XUID, "TitleID": identity.TitleID,
+				},
+				"key_pem": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+			}
+			if b, jerr := json.MarshalIndent(payload, "", "  "); jerr == nil {
+				_ = os.WriteFile(savePath, b, 0o600)
+				fmt.Printf("  已保存登录链到 %s\n", savePath)
+				if os.Getenv("NC_SAVE_CHAIN_ONLY") != "" {
+					fmt.Println("  （只取链，不连服务器）")
+					os.Exit(0)
+				}
+			}
+		}
+	}
 	fmt.Println("  正在连接服务器...")
 	tDial := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -686,6 +710,8 @@ func (a *App) connect() (*dial.Conn, error) {
 		AutoSubChunk: !a.noSubChunk, PlayDelay: 0,
 		FullPackets: dial.Bool(a.fullPackets), FullRiskyPackets: a.fullRisky,
 		PacketDelay: 150 * time.Millisecond,
+		Trace:       os.Getenv("NC_TRACE") != "",
+		DumpPath:    os.Getenv("NC_DUMP"),
 		Logf: func(f string, args ...any) {
 			// 失败命令：tickingarea 的非致命失败一律不打；
 			// 其它失败只在 -feedback 调试时显示，避免打断进度条
@@ -1371,6 +1397,41 @@ func (a *App) repl() {
 			a.startExport("export "+strings.Join(fields[1:], " "), func() error {
 				return a.cmdExport(fields[1:])
 			})
+		case "setenv":
+			// 实验用：动态设置环境变量（点击姿势 A/B 不用重开进程）
+			if len(fields) < 2 {
+				fmt.Println("  用法: setenv KEY [VALUE]（VALUE 省略 = 清空）")
+				break
+			}
+			val := ""
+			if len(fields) > 2 {
+				val = strings.Join(fields[2:], " ")
+			}
+			if val == "" {
+				os.Unsetenv(fields[1])
+			} else {
+				os.Setenv(fields[1], val)
+			}
+			fmt.Printf("  env %s=%q\n", fields[1], val)
+		case "actordump":
+			_ = a.cmdActorDump(fields[1:])
+		case "actorwatch":
+			_ = a.cmdActorWatch(fields[1:])
+		case "aicmd":
+			// 实验用：把命令通过「AI 命令通道」发送（导入/导出用的就是这条通道）
+			raw := strings.TrimSpace(line[len("aicmd"):])
+			if raw == "" {
+				fmt.Println("  用法: aicmd <完整命令，不带开头的 />")
+				break
+			}
+			if err := a.conn.SendAICommand(raw); err != nil {
+				fmt.Println("  发送失败: " + err.Error())
+			} else {
+				fmt.Println("  已通过 AI 命令通道发送")
+			}
+		case "itemprobe":
+			// 探测命令通道对物品 NBT/组件语法的支持（附魔/改名实验用）
+			_ = a.cmdItemProbe(fields[1:])
 		case "probe":
 			// 排障：点一个方块，打印服务端回了哪些包（判定 OpenSign 通不通）
 			if err := a.cmdProbe(fields[1:]); err != nil {

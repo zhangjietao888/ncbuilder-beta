@@ -800,9 +800,14 @@ func (conn *Conn) handleRequestNetworkSettings(pk *packet.RequestNetworkSettings
 	}
 
 	conn.expect(packet.IDLogin)
+	compressionAlg := conn.compression.EncodeCompression()
+	if compressionAlg == 0xff {
+		// 网易压缩的 EncodeCompression 用于批次内标记；下发给客户端时必须是 id=2。
+		compressionAlg = 2
+	}
 	if err := conn.WritePacket(&packet.NetworkSettings{
 		CompressionThreshold: uint16(conn.compressionThreshold),
-		CompressionAlgorithm: conn.compression.EncodeCompression(),
+		CompressionAlgorithm: compressionAlg,
 	}); err != nil {
 		return fmt.Errorf("send NetworkSettings: %w", err)
 	}

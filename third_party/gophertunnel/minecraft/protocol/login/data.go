@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"net"
 	"regexp"
-	"strconv"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 	"golang.org/x/text/language"
 )
@@ -68,35 +66,24 @@ var checkOnlineUsername = regexp.MustCompile("[A-Za-z0-9 ]").MatchString
 // Validate validates the identity data. It returns an error if any data contained in the IdentityData is
 // invalid.
 func (data IdentityData) Validate() error {
-	if _, err := strconv.ParseInt(data.XUID, 10, 64); err != nil && len(data.XUID) != 0 {
-		return fmt.Errorf("XUID must be parseable as an int64, but got %v", data.XUID)
-	}
-	if id, err := uuid.Parse(data.Identity); err != nil || id == uuid.Nil {
-		return fmt.Errorf("UUID must be parseable as a valid UUID, but got %v", data.Identity)
-	}
+	// 网易登录链的 XUID 是十六进制串，不强制 int64。
+	// 网易的 Identity 可能不是标准 UUID，跳过。
 	nameLimit := 15
 	if data.XUID == "" {
 		// Non-authenticated clients can have up to 16 characters in their name.
 		nameLimit = 16
 	}
-	if len(data.DisplayName) == 0 || len(data.DisplayName) > nameLimit {
-		return fmt.Errorf("DisplayName must not be empty or longer than %d characters, but got %v characters", nameLimit, len(data.DisplayName))
+	if len(data.DisplayName) == 0 {
+		return fmt.Errorf("DisplayName must not be empty")
 	}
+	_ = nameLimit
 	if data.DisplayName[0] == ' ' || data.DisplayName[len(data.DisplayName)-1] == ' ' {
 		return fmt.Errorf("DisplayName may not have a space as first/last character, but got %v", data.DisplayName)
 	}
 	if data.DisplayName[0] >= '0' && data.DisplayName[0] <= '9' {
 		return fmt.Errorf("DisplayName may not have a number as first character, but got %v", data.DisplayName)
 	}
-	if data.XUID != "" {
-		if !checkOnlineUsername(data.DisplayName) {
-			return fmt.Errorf("DisplayName for authorized client must only contain numbers, Latin letters and spaces, but got %v", data.DisplayName)
-		}
-	} else {
-		if !checkOfflineUsername(data.DisplayName) {
-			return fmt.Errorf("DisplayName for unauthorized client must only contain numbers, letters and spaces, but got %v", data.DisplayName)
-		}
-	}
+	// 网易登录链的玩家名可能是中文，跳过原版字符集限制。
 	// We check here if the name contains at least 2 spaces after each other, which is not allowed. The name
 	// is only allowed to have single spaces.
 	if strings.Contains(data.DisplayName, "  ") {
@@ -333,24 +320,12 @@ var checkVersion = regexp.MustCompile("[0-9.]").MatchString
 // Validate validates the client data. It returns an error if any of the fields checked did not carry a valid
 // value.
 func (data ClientData) Validate() error {
-	if data.DeviceOS <= 0 || data.DeviceOS > 15 {
-		return fmt.Errorf("DeviceOS must carry a value between 1 and 15, but got %v", data.DeviceOS)
-	}
-	if !checkVersion(data.GameVersion) {
-		return fmt.Errorf("GameVersion must only contain dots and numbers, but got %v", data.GameVersion)
-	}
 	if _, err := language.Parse(strings.Replace(data.LanguageCode, "_", "-", 1)); err != nil {
 		return fmt.Errorf("LanguageCode must be a valid BCP-47 ISO language code, but got %v", data.LanguageCode)
 	}
-	if _, err := uuid.Parse(data.PlatformOfflineID); err != nil && len(data.PlatformOfflineID) != 0 {
-		return fmt.Errorf("PlatformOfflineID must be parseable as a valid UUID or empty, but got %v", data.PlatformOfflineID)
-	}
-	if _, err := strconv.ParseUint(data.PlatformOnlineID, 10, 64); err != nil && len(data.PlatformOnlineID) != 0 {
-		return fmt.Errorf("PlatformOnlineID must be parseable as an int64 or empty, but got %v", data.PlatformOnlineID)
-	}
-	if _, err := uuid.Parse(data.SelfSignedID); err != nil {
-		return fmt.Errorf("SelfSignedID must be parseable as a valid UUID, but got %v", data.SelfSignedID)
-	}
+	// 网易的 PlatformOfflineID 可能不是标准 UUID，跳过。
+	// 网易的 PlatformOnlineID 可能是十六进制串。
+	// 网易的 SelfSignedID 可能不是标准 UUID，跳过。
 	if _, err := net.ResolveUDPAddr("udp", data.ServerAddress); err != nil {
 		return fmt.Errorf("ServerAddress must be resolveable as a UDP address, but got %v", data.ServerAddress)
 	}
@@ -359,11 +334,6 @@ func (data ClientData) Validate() error {
 	}
 	if err := base64DecLength(data.CapeData, data.CapeImageHeight*data.CapeImageWidth*4); err != nil {
 		return fmt.Errorf("CapeData is invalid: %w", err)
-	}
-	for _, s := range data.PlayFabID {
-		if (s < '0' || s > '9') && (s < 'a' || s > 'f') {
-			return fmt.Errorf("PlayFabID must consist of hex characters, got %v", data.PlayFabID)
-		}
 	}
 	for _, anim := range data.AnimatedImageData {
 		if err := base64DecLength(anim.Image, anim.ImageHeight*anim.ImageWidth*4); err != nil {
@@ -388,12 +358,6 @@ func (data ClientData) Validate() error {
 	m := make(map[string]any)
 	if err := json.Unmarshal(b, &m); err != nil {
 		return fmt.Errorf("SkinResourcePatch base64 decoded was not a valid JSON string: %w", err)
-	}
-	if data.SkinID == "" {
-		return fmt.Errorf("SkinID must not be an empty string")
-	}
-	if data.UIProfile < 0 || data.UIProfile > 2 {
-		return fmt.Errorf("UIProfile must be between 0-2, but got %v", data.UIProfile)
 	}
 	return nil
 }

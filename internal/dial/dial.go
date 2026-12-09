@@ -44,9 +44,9 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/protocol/login"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 
-	"nc/internal/netx"
 	"nc/internal/auth"
 	"nc/internal/netease"
+	"nc/internal/netx"
 )
 
 // Options 拨号参数
@@ -136,6 +136,10 @@ type Options struct {
 	// FullRiskyPackets 连「主动上报位置」的包也发（PlayerAuthInput / MovePlayer）。
 	// 默认关闭：网易租赁服走自己的移动通道，多发需要先实测确认不会被踢。
 	FullRiskyPackets bool
+	// Tap 收到服务端下行包时回调（原始载荷，不含包头），供代理转发用。
+	Tap func(packetID uint32, payload []byte)
+	// S2CHook 解码后的下行包回调（登录阶段也会触发），代理用它完整转发 S2C。
+	S2CHook func(pk packet.Packet)
 	// Logf 日志回调（可为 nil）
 	Logf func(format string, args ...any)
 }
@@ -643,6 +647,9 @@ func run(ctx context.Context, opt Options) (*Conn, error) {
 			}()
 		},
 		PacketHook: func(pk packet.Packet) {
+			if opt.S2CHook != nil {
+				opt.S2CHook(pk)
+			}
 			if tracker != nil {
 				tracker.handle(pk)
 			}
@@ -671,6 +678,17 @@ func run(ctx context.Context, opt Options) (*Conn, error) {
 				}
 				fmt.Fprintf(dump, "%s %d %d %x\n", dir, h.PacketID, len(payload), payload)
 			}
+			// 录制 S2C 原始包（NC_RECORD=<文件>）：供 replay 服务端重放给官方客户端。
+			if recPath := os.Getenv("NC_RECORD"); recPath != "" && src != nil && src.String() == opt.Address {
+				if f, err := os.OpenFile(recPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+					var rh [8]byte
+					binary.LittleEndian.PutUint32(rh[0:], h.PacketID)
+					binary.LittleEndian.PutUint32(rh[4:], uint32(len(payload)))
+					_, _ = f.Write(rh[:])
+					_, _ = f.Write(payload)
+					_ = f.Close()
+				}
+			}
 			// 排障：按包 ID 各存一份原始载荷（NC_DUMP_PACKETS=<目录>）
 			if dp := os.Getenv("NC_DUMP_PACKETS"); dp != "" && src != nil && src.String() == opt.Address {
 				dumpPacketOnce(dp, h.PacketID, payload)
@@ -693,6 +711,9 @@ func run(ctx context.Context, opt Options) (*Conn, error) {
 			// 而那通常是刚进服那几秒 -- 等用户敲 export 时早就过去了。
 			// 这里挂在 PacketFunc 上，从连接建立起就存一份（导出时直接用）。
 			if src != nil && src.String() == opt.Address {
+				if opt.Tap != nil {
+					opt.Tap(h.PacketID, append([]byte(nil), payload...))
+				}
 				// 排障：入站包清单「毫秒 包ID 长度」（NC_GRAB_RAW 开着才写）
 				LogInboundPacket(h.PacketID, len(payload))
 				// 排障：给 REPL 的 probe 命令用（没注册就是空转）
@@ -840,7 +861,7 @@ func run(ctx context.Context, opt Options) (*Conn, error) {
 		uiVar = 1
 	}
 	c := &Conn{inner: conn, dead: deadFlag, Logf: logf, pyrpcID: opt.PyRPCPacketID, jsonID: jsonID, uiVariant: uiVar,
-		done: make(chan struct{}),
+		done:             make(chan struct{}),
 		skipChunkRequest: opt.SkipChunkRequest, stagedJoin: opt.StagedJoin,
 		vipModule: opt.VipModule, joinSteps: opt.JoinSteps, noLoginUID: noUID,
 		forceSpawnInit: opt.ForceSpawnInit, legacyCommand: opt.LegacyCommandRequest,

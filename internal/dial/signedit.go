@@ -176,6 +176,11 @@ func (c *Conn) clickAt(pos protocol.BlockPos, face int32, target containerTarget
 	if c.Dead() {
 		return fmt.Errorf("连接已断开")
 	}
+	// 实验开关：用 Fatalder 的点击姿势（InventoryTransaction + MovePlayer）替代
+	// 老的 PlayerAction/PlayerAuthInput 组合。老姿势在本服会 reason=180 断连。
+	if os.Getenv("NC_CLICK_FATALDER") != "" && target.Name != "" {
+		return c.ClickBlockFatalder(pos, face, target.Name, target.States)
+	}
 	// (1) 站到面外侧 + 对准方块中心（同时开位置上报循环）
 	c.startPositionSync()
 	// NC_NO_AIM=1：跳过"对准/传送"这一步。

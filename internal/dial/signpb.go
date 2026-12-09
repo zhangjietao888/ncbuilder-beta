@@ -80,8 +80,22 @@ func (c *Conn) WriteSignPB(pos protocol.BlockPos, nbt map[string]any, target str
 	// 严格照 PB 的 PlaceBlock（game_control/game_interface/use_item_on_blocks.go:81）：
 	//	PlayerAction(StartItemUseOn) -> InventoryTransaction(ClickBlock) -> PlayerAction(StopItemUseOn)
 	// 而且事务里的 Position 保持零值（PB 没填），不要塞机器人坐标。
-	if err := c.PlaceBlockPB(helper, 4, 0, "minecraft:emerald_block", c.signHeldItem()); err != nil {
-		return fmt.Errorf("点击垫块失败: %w", err)
+	var placeErr error
+	if os.Getenv("NC_PB_FATALDER") != "" {
+		placeErr = c.ClickBlockFatalder(helper, 4, "minecraft:emerald_block", nil)
+	} else {
+		placeErr = c.PlaceBlockPB(helper, 4, 0, "minecraft:emerald_block", c.signHeldItem())
+	}
+	if placeErr != nil {
+		return fmt.Errorf("点击垫块失败: %w", placeErr)
+	}
+	// 实验：放牌后服务端可能像真客户端一样发 OpenSign（授予编辑权），等它一下并记录
+	if os.Getenv("NC_PB_WAIT_OPENSIGN") != "" {
+		if front, ok := c.waitSignOpen(pos, 1500*time.Millisecond); ok {
+			c.netLog("[告示牌] PB 放牌后收到 OpenSign（front=%v）", front)
+		} else {
+			c.netLog("[告示牌] PB 放牌后没等到 OpenSign")
+		}
 	}
 	time.Sleep(signPBDelay())
 
