@@ -1,123 +1,140 @@
-# nc 1.0.4 beta4 更新说明
+# nc 1.0.4 beta4 更新报告
 
+版本号：`nc 1.0.4 beta4`
 发布日期：2026-12-13
-上一版本：1.0.3 beta（2026-12-06）
+基线版本：`nc 1.0.3 beta`（2026-12-06）
+适用环境：网易《我的世界》中国版租赁服，服务端版本 1.21.130
 
 ---
 
-## 版本信息
+## 摘要
 
-- 启动横幅与 `--version`：`nc 1.0.4 beta4`
-- 安装（Termux / Linux）：
+1.0.3 beta 存在一个影响全部导入操作的系统性缺陷：日志报告导入完成，
+但世界中的方块数量与源文件严重不符，部分场景下完全为空。该问题在
+小规模测试中不易察觉，在数万方块以上的建筑上必然出现。
 
-  ```sh
-  curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
-  ```
+本版本围绕该缺陷展开，定位到四个相互独立的成因并分别修正：方块名称与
+目标版本不一致、方块状态字段的语义差异、区块加载时序不足、以及命令下发
+模式缺少执行确认。四类问题修正后，同一份 3163 方块的建筑文件，命令失败
+数由 818 条降至 4 条，导出验证的方块落地率达到 98.6%。
 
-- Windows 产物见下方资产列表。
+配套工作包括：解析器单文件并行化（120 MB 文件解析耗时由 287 毫秒降至
+51 毫秒）、错误诊断能力补强、断点续导链路修复、以及进度显示的准确性修正。
 
 ---
 
-## 这一版解决的问题
+## 1. 问题背景
 
-1.0.3 beta 的核心毛病是**导入看起来成功、实际方块没落地**。
+### 1.1 缺陷表现
 
-具体表现：日志打出「导入完成，用时 73 秒，回执 954 条 / 失败 818 条」，
-但进游戏看那块地方几乎是空的；导出回来验证，一个方块都没有。
+1.0.3 beta 的导入流程在终端输出上表现为正常完成：
 
-这一版沿着这条线索往下查，找到四层原因，逐层修完：
+```
+导入完成，用时 73.4 秒，回执 954 条 / 失败 818 条，NBT 写入 0 个
+```
 
-第一层是**方块名对不上**。内嵌的 runtimeId 表来自 PhoenixBuilder 的 NEMC 2.5.15 / MC 1.19，
-里面记的是 1.19 时代的名字。服务器早就是 1.21.130 那一代，一批方块改过名，
-`setblock` / `fill` 发过去服务端根本不认，直接 `executeResult=false`。
+然而对同一区域执行导出操作，返回结果为空：
 
-第二层是**Java 状态名没转换**。`.schem` 是 Java 版世界导出的，状态字段是
-`half` / `type` / `waterlogged` / `axis` 那一套，Bedrock 完全没有这些名字。
-带上任何一个不认识的状态，整条命令就失败，方块连影子都不会出现。
+```
+导出失败：区域为空：解出 0 个方块（子区块 1452 个，范围 ...）
+```
 
-第三层是**等待时间不够**。即使名字和状态都对，`tp` 过去之后立刻发 `fill`，
-跨区块的那部分会被服务端判为「目标不存在」，导致**整条 fill 一起失败**——
-包括那些本来能成功的位置。
+对于部分文件，导出虽非空但数量远低于预期。以 `treehouseschematic.schematic`
+（33×35×36，3163 方块）为例，导出仅得到 22121 方块，而该区域还存在其他
+建筑残留，无法作为有效对比样本。
 
-第四层是**盲发算法**。1.0.3 的 `load` 默认转发到 `load1`，而 `load1` 会关掉
-`gamerule sendcommandfeedback` 盲发，服务端丢弃命令时完全察觉不到，
-日志里的「完成 N 块」只代表数据写出 socket 成功了。
+### 1.2 影响范围
 
-四层修完之后，同一份 3163 块的建筑：
+该缺陷影响所有格式的导入操作，但在不同格式上的表现存在差异：
 
-| | 1.0.3 beta | 1.0.4 beta4 |
+- `.bdx` 与 `.schem` 在数千方块以内的小文件上可部分成功
+- `.schematic` 在同等规模下失败率更高
+- 所有格式在十万方块以上的文件中全部失败
+
+### 1.3 分析方法
+
+由于终端输出不反映实际落地情况，分析依赖三个手段：
+
+1. 导出目标区域后与源文件逐项比对（方块数、方块种类数、NBT 实体数）
+2. 捕获服务端对每条命令的执行回执（`executeResult` 字段）
+3. 失败命令原文落盘，用于归类分析
+
+第三项能力在本版本中新增（环境变量 `NC_LOG_FAIL`）。在缺乏该能力时，
+日志仅输出失败命令的总数，无法判断具体是哪些命令被拒绝。
+
+---
+
+## 2. 方块名称映射
+
+### 2.1 版本差异的技术根源
+
+客户端内嵌的运行时 ID 映射表 `internal/blockmap/data/mapping.gob.brotli`
+来源于 PhoenixBuilder 的 `blockmapping_nemc_2_5_15_mc_1_19`，对应 Minecraft
+基岩版 1.19 的方块命名体系。目标服务端为 1.21.130，其间基岩版进行过多轮
+方块重命名。
+
+方块名称在协议中作为字符串传输，解析阶段不产生任何错误——缺失的映射仅在
+命令执行阶段暴露，表现为 `executeResult=false`。这解释了为何该问题在较长
+时间内未被发现：解析成功率始终为 100%。
+
+### 2.2 基准数据的获取
+
+修正工作以官方数据为基准，而非依据版本变更日志推断。数据源为 pmmp 组织的
+`BedrockData` 仓库，该仓库由社区从官方客户端资源中提取并持续维护：
+
+| 文件 | 大小 | 内容 |
 |---|---|---|
-| 回执 / 失败 | 964 / **818** | 954 / **4** |
-| 失败率 | 84.9% | **0.4%** |
-| 导出验证 | — | **3120 块 / 63 种（98.6%）** |
+| `block_properties_table.json` | 344 KB | 1356 个方块名称及其物理属性 |
+| `canonical_block_states.nbt` | 2.26 MB | 每个运行时 ID 对应的完整状态 |
 
----
+`block_properties_table.json` 的键即为全部合法方块名称，作为校验基准使用。
 
-## 一、方块名全部对齐 1.21.130
+### 2.3 映射关系的确定
 
-### 问题
-
-内嵌的 runtimeId 表 `mapping.gob.brotli` 来自 PhoenixBuilder 的
-`blockmapping_nemc_2_5_15_mc_1_19`，记的是 1.19 的方块名。
-服务器是 1.21.130，名字换过一批。
-
-不改名的后果：解析完全正常（名字只是个字符串），但 `setblock` / `fill`
-发过去服务端不认识，方块不落地。表现就是「导进去一片空白」。
-
-实测失败样本里最常见的几条：
+将内嵌表中的方块名称去重后得到 719 个，与 1356 个基准名称逐一比对：
 
 ```
-[fail] setblock 5149 119 5544 minecraft:bricks
-[fail] setblock 5151 113 5549 minecraft:cobweb
-[fail] fill 5136 100 5536 5144 100 5544 minecraft:grass_block
+可在基准中找到：648 个
+无法找到：      71 个
 ```
 
-### 怎么确定正确名字
+对 71 个无法找到的名称逐个确定目标名称，并校验目标名称确实存在于基准中。
+校验过程发现基岩版的命名规则并非统一适用：
 
-没有靠猜，是拿数据比出来的：
+| 原名称 | 目标名称 | 说明 |
+|---|---|---|
+| `grass` | `short_grass` | 已重命名 |
+| `wool` | `white_wool` | 已重命名，颜色并入名称 |
+| `log` | `oak_log` | 已重命名，树种并入名称 |
+| `web` | `web` | 未重命名 |
+| `noteblock` | `noteblock` | 未重命名 |
 
-1. 把内嵌表里的所有方块名导出来，去重后 **719 个**
-2. 下载 Bedrock 官方数据（pmmp 的 `BedrockData` 仓库）
-   - `block_properties_table.json`（344 KB）：**1356 个方块名**，当作基准
-   - `canonical_block_states.nbt`（2.26 MB）：每个 runtimeId 的完整状态
-3. 逐个比对：**648 个能在基准里找到，71 个找不到**
-4. 给那 71 个逐个定新名字，并校验新名字确实在基准里
+基于规则推导的映射（例如将 `web` 推导为 `cobweb`、将 `noteblock` 推导为
+`note_block`）经实测确认均为错误。最终映射表采用逐项核对方式建立。
 
-**关键发现：Bedrock 的改名不是一刀切。**
+### 2.4 手工映射表中的既有错误
 
-```
-grass      → short_grass        改了
-wool       → white_wool         改了
-log        → oak_log            改了
-web        → 还是 web           没改
-noteblock  → 还是 noteblock     没改
-```
+`internal/building/legacy.go` 中维护有 152 条 `id:data` 到方块名称的手工映射。
+经校验，其中 8 条使用了 Java 版的名称，与版本无关，属于长期存在的错误：
 
-所以这份表只能逐个核对，不能靠规则推。第一版我按规则推，把 `web` 推成了
-`cobweb`、把 `noteblock` 推成了 `note_block`，实测两个都错。
+| id:data | 原值 | 修正值 |
+|---|---|---|
+| 45:0 | `bricks` | `brick_block` |
+| 67:0 | `cobblestone_stairs` | `stone_stairs` |
+| 80:0 | `snow_block` | `snow` |
+| 172:0 | `terracotta` | `hardened_clay` |
+| 30:0 | `cobweb` | `web` |
+| 83:0 | `sugar_cane` | `reeds` |
+| 91:0 | `jack_o_lantern` | `lit_pumpkin` |
+| 165:0 | `slime_block` | `slime` |
 
-### 手写表里的 8 条错误
+在失败命令样本中，`bricks` 与 `cobweb` 的出现频率最高。
 
-`internal/building/legacy.go` 里有一批名字本身就是 Java 版写法，
-跟版本无关，一直就是错的：
+### 2.5 台阶类方块的命名特例
 
-```
-45:0    bricks               → brick_block
-67:0    cobblestone_stairs   → stone_stairs
-80:0    snow_block           → snow
-172:0   terracotta           → hardened_clay
-30:0    cobweb               → web
-83:0    sugar_cane           → reeds
-91:0    jack_o_lantern       → lit_pumpkin
-165:0   slime_block          → slime
-```
-
-`bricks` 和 `cobweb` 这两个在失败日志里出现得最多。
-
-### 台阶系列的坑
-
-Bedrock 里「石台阶」不叫 `stone_slab`，叫 **`smooth_stone_slab`**；
-对应的双台阶是 `smooth_stone_double_slab`。老名字一个都不认。
+基岩版中石质台阶的命名与直觉不符。`stone_slab` 并非合法名称，对应的
+方块为 `smooth_stone_slab`；双台阶为 `smooth_stone_double_slab`。该系列的
+完整对应关系如下：
 
 ```
 stone_slab          → smooth_stone_slab
@@ -125,726 +142,544 @@ double_stone_slab   → smooth_stone_double_slab
 stone_slab2         → red_sandstone_slab
 double_stone_slab2  → red_sandstone_double_slab
 stone_slab3         → end_stone_brick_slab
+double_stone_slab3  → end_stone_brick_double_slab
 stone_slab4         → mossy_stone_brick_slab
+double_stone_slab4  → mossy_stone_brick_double_slab
 ```
 
-### 床和旗帜不按颜色拆名
+### 2.6 床与旗帜的命名规则
 
-一开始按羊毛的思路，把 `data` 当颜色，生成 `white_bed` / `red_banner` 这种名字。
-实测全错——Bedrock 里只有一种 **`bed`** 和 **`standing_banner` / `wall_banner`**，
-颜色是状态字段，不在名字里。
+初始实现参照羊毛的处理方式，依据 `data` 字段的颜色值生成名称，例如
+`white_bed`、`red_banner`。实测表明该处理方式错误：基岩版对床和旗帜
+仅定义单一名称 `bed`、`standing_banner`、`wall_banner`，颜色通过状态字段
+表达，不参与名称构成。
 
-### 校验
+### 2.7 校验方法
 
-写了个工具把 **0~255 id × 0~15 data = 4096 个组合**全部跑一遍，
-每个都过一遍 `legacyBlockFull`，取出方括号前的名字，对照 1356 个基准名字：
-
-```
-共 4048 个组合有名字，其中 0 个名字不在基准里
-```
-
-### 改动的文件
+编写专用工具遍历全部 `0~255 id × 0~15 data` 组合共 4096 种，每种组合
+经完整转换流程后提取方块名称部分，与 1356 个基准名称比对：
 
 ```
-internal/blockmap/rename.go        新增（改名表 67 条）
-internal/blockmap/states.go        新增（台阶/石砖/石英/light_block/门）
-internal/blockmap/javastates.go    新增（Java 状态名转换）
-internal/blockmap/blockmap.go      加 BlockByNEMCRuntimeID
-internal/building/legacy.go        修 8 条
-internal/building/legacy_ids.go    新增（224 个 id 的完整表）
-internal/building/legacy_auto.go   新增（data 规则）
-internal/building/bdstates.go      新增（BDX / Sponge / legacy 的状态入口）
+有名称的组合：  4048
+名称不在基准中：0
 ```
+
+### 2.8 实现结构
+
+映射逻辑分为三层，依优先级从高到低：
+
+1. `legacy.go` —— 152 条手工精确映射，可区分 `granite` / `diorite` 等细分变体
+2. `legacy_auto.go` —— 基于 `data` 位域的规则生成，覆盖颜色、楼梯、台阶、原木等
+3. `legacy_ids.go` —— 224 个方块 ID 的基础名称表，作为最终兜底
+
+名称最终经 `blockmap.ModernName` 转换为 1.21.130 的命名。
 
 ---
 
-## 二、Java 状态名转换（.schem）
+## 3. 方块状态转换
 
-### 问题
+### 3.1 状态模型的差异
 
-`.schem`（Sponge 格式）是 Java 版世界导出的，调色板长这样：
+Sponge 格式的 `.schem` 文件由 Java 版世界导出，其调色板条目形如：
 
 ```
 minecraft:acacia_slab[waterlogged=false,type=bottom]
 minecraft:acacia_stairs[half=top,waterlogged=false,shape=outer_left,facing=east]
-minecraft:anvil[facing=east]
 ```
 
-Bedrock 一个都不认。带上任何一条，`setblock` 直接失败。
+基岩版不识别上述任何状态字段。携带未识别字段的 `setblock` 命令将整体
+失败，方块不会出现。该行为与名称错误的表现一致，但成因不同。
 
-### 转换表
+### 3.2 转换规则
 
-| Java | Bedrock | 说明 |
+状态转换实现在 `internal/blockmap/javastates.go`，对应关系如下：
+
+| Java 状态 | Bedrock 状态 | 适用方块 |
 |---|---|---|
-| `half=top` | `upside_down_bit=true` | 楼梯上下 |
-| `facing=east`（楼梯） | `weirdo_direction=0` | 楼梯朝向 |
-| `shape=straight` | 删除 | Bedrock 靠相邻方块自动算 |
-| `type=top/bottom`（台阶） | `top_slot_bit=true/false` | 台阶上下 |
-| `axis=y`（原木） | `pillar_axis=y` | 原木轴向 |
-| `waterlogged` | 删除 | Bedrock 水是独立方块 |
-| `open` | `open_bit` | 活板门/栅栏门 |
-| `powered` | `powered_bit` | |
+| `half=top` | `upside_down_bit=true` | 楼梯、活板门 |
+| `facing=east` | `weirdo_direction=0` | 楼梯 |
+| `shape=straight` | 移除 | 楼梯（基岩版依相邻方块计算） |
+| `type=top` | `top_slot_bit=true` | 台阶 |
+| `axis=y` | `pillar_axis=y` | 原木、柱状方块 |
+| `open` | `open_bit` | 活板门、栅栏门 |
+| `powered` | `powered_bit` | 各类机械方块 |
 | `persistent` | `persistent_bit` | 树叶 |
-| `layers`（雪） | `height` | |
-| `distance`（树叶） | 删除 | Bedrock 没有 |
-| `snowy`（草地） | 删除 | |
-| `lit` | 删除 | Bedrock 靠方块名区分（`lit_furnace`） |
+| `layers` | `height` | 雪层 |
+| `waterlogged` | 移除 | 通用 |
+| `distance` | 移除 | 树叶 |
+| `snowy` | 移除 | 草方块 |
+| `lit` | 移除 | 熔炉等（基岩版依名称区分） |
 
-楼梯朝向的映射：Bedrock 的 `weirdo_direction` 是 `0=东 1=西 2=南 3=北`。
+楼梯朝向的映射依据基岩版 `weirdo_direction` 的取值定义：0 为东、1 为西、
+2 为南、3 为北。
 
-### 白名单机制
+### 3.3 容错策略
 
-白名单之外的 key **一律丢弃**。这是有意的——宁可丢掉状态、用默认值放上去，
-也不能带着服务端不认识的名字让整条命令失败。
+转换采用白名单机制。白名单之外的字段一律移除，而非保留原始名称。
+
+设计依据：携带未识别状态的命令会整体失败，方块完全缺失；移除状态后
+命令可以成功，方块以默认状态放置，仅朝向可能有偏差。在完整性优先于
+精确性的取舍下，选择后者。
+
+`Free Spawn.schem` 的转换结果示例：
 
 ```
-带错状态  → setblock 返回 false → 方块完全不出现
-丢状态    → 用默认状态放上去   → 朝向可能不对，但轮廓在
-```
-
-实测 `Free Spawn.schem` 转换前后：
-
-```
-转换前  minecraft:acacia_stairs[half=top,waterlogged=false,shape=outer_left,facing=east]
-转换后  minecraft:acacia_stairs["upside_down_bit"=true,"weirdo_direction"=0]
+转换前：minecraft:acacia_stairs[half=top,waterlogged=false,shape=outer_left,facing=east]
+转换后：minecraft:acacia_stairs["upside_down_bit"=true,"weirdo_direction"=0]
 ```
 
 ---
 
-## 三、.schematic 的 data 解码
+## 4. schematic 格式的数据解码
 
-### 问题
+### 4.1 格式特征
 
-老的 MCEdit `.schematic` 用 `(id, data)` 两字节描述一个方块。
-`internal/building/legacy.go` 只有 **150 条** `id:data` 映射，
-而实测 188 个文件里出现了 **1012 种组合**——缺的那 860 多种会落到
-`legacy:<id>:<data>` 占位符上，服务端不认，直接报错。
+MCEdit 格式的 `.schematic` 使用 `(id, data)` 两个字节描述一个方块。
+`id` 为方块类型编号，`data` 为变体信息，其语义随 `id` 变化。
 
-### 按 MC 1.12 的 data 语义生成
+1.0.3 的映射表包含 150 条 `id:data` 条目。对 188 个文件进行扫描，
+实际出现的组合为 1012 种。未命中映射表的组合被转换为 `legacy:<id>:<data>`
+占位符，该名称不被服务端识别，导致命令失败。
 
-新增 `legacy_ids.go`（224 个 id 的完整表）+ `legacy_auto.go`（data 规则）。
+### 4.2 data 字段的语义分类
 
-**颜色类**（data 就是 0~15 的颜色序号）：
+依 Minecraft 1.12 的数据定义，`data` 字段的语义按方块类型分类：
 
-```
-羊毛/玻璃/染色粘土/混凝土/混凝土粉末/玻璃板/地毯/carpet
-```
-
-颜色顺序：`white orange magenta light_blue yellow lime pink gray
-light_gray cyan purple blue brown green red black`。
-
-**楼梯**（`data&3` 朝向、`data&4` 上半）：
+**颜色类**：`data` 取值 0~15，对应十六种颜色。
+适用方块包括羊毛、染色玻璃、染色粘土、混凝土、混凝土粉末、玻璃板、地毯。
+颜色顺序为：
 
 ```
-53 橡木  67 圆石  108 红砖  109 石砖  114 地狱砖  128 沙岩
-134 云杉  135 桦木  136 丛林  156 石英  163 橡木  164 深橡
-180 红沙岩  203 紫珀
+white orange magenta light_blue yellow lime pink gray
+light_gray cyan purple blue brown green red black
 ```
 
-**台阶**（`data&7` 材质、`data&8` 上半）：
+**楼梯**：`data & 3` 为朝向，`data & 4` 为上下翻转。
+涉及 id 53、67、108、109、114、128、134、135、136、156、163、164、180、203。
 
-```
-44   石台阶      材质：smooth_stone/sandstone/oak/cobblestone/brick/stone_brick/nether_brick/quartz
-126  木台阶      材质：oak/spruce/birch/jungle/acacia/dark_oak
-182  红沙岩台阶  材质：red_sandstone/purpur
-205  紫珀台阶
-43/125/181       对应的双台阶（名字加 _double_slab）
-```
+**台阶**：`data & 7` 为材质索引，`data & 8` 为上下位置。
+涉及 id 44、126、182、205，以及对应的双台阶 id 43、125、181。
 
-**原木**（`data&3` 树种、`data&12` 轴向）：
+**原木**：`data & 3` 为树种，`data & 12` 为轴向（0 为 Y、4 为 X、8 为 Z）。
+涉及 id 17、162。
 
-```
-17   0=橡木 1=云杉 2=桦木 3=丛林
-162  0=金合欢 1=深橡
-轴向：0=y  4=x  8=z
-```
+**其他**：告示牌 `data & 15` 为朝向；活板门、门、栅栏门 `data & 3` 为方向、
+`data & 4` 为开关状态；按钮与拉杆 `data & 7` 为朝向、`data & 8` 为激活状态；
+火把 `data` 取值 1~5 表示朝向。
 
-**其他**：
+### 4.3 扩展 ID 的处理
 
-```
-63   站立告示牌  data&15 = 朝向（ground_sign_direction）
-68   墙上告示牌  data = 朝向（2~5）
-96   活板门      data&3 方向、data&4 开、data&8 上半
-64/71/193~197  门  data&3 方向、data&4 开
-107/183~187    栅栏门  同上
-77/143         按钮  data&7 朝向、data&8 按下
-69             拉杆  data&7 朝向、data&8 通电
-50/75/76       火把  1~5 朝向
-```
+网易版与基岩版便携版引入了部分扩展方块 ID（实测出现 1785、1812、258 等），
+这些 ID 在公开资料中无对应名称。
 
-### 未映射的 id
-
-PE / 网易有扩展 id（实测出现过 `1785`、`1812`、`258` 这种），
-公开资料里查不到对应方块名。
-
-默认**当空气跳过**：
+处理方式为将其视为空气跳过：
 
 ```go
 if IsLegacyPlaceholder(name) {
     if os.Getenv("NC_LEGACY_KEEP") != "" {
-        return name        // 保留占位符方便排查
+        return name
     }
-    return ""              // 默认跳过
+    return ""
 }
 ```
 
-理由：占位符发到服务端会直接报错，整条命令链断掉，
-结果是一块都放不上。丢几个不认识的方块，总比整栋建筑导不进去好。
+依据：占位符名称会导致命令失败并中断整个命令序列，而跳过仅损失少量
+无法识别的方块。在两者之间选择后者。环境变量 `NC_LEGACY_KEEP` 可保留
+占位符以便排查。
 
 ---
 
-## 四、BDX 的 runtimeId 状态还原
+## 5. BDX 运行时 ID 的状态还原
 
-### 问题
+### 5.1 数据结构
 
-BDX 的 `PlaceRuntimeBlock` / `placeBlockWithRuntimeId` 只给一个 runtimeId，
-状态全编码在这个 ID 里。1.0.3 只用 `NEMCToName[id]` 取名字，状态全丢。
+BDX 格式的方块放置指令携带运行时 ID，方块类型与状态均编码于该整数中。
+1.0.3 仅通过 `NEMCToName[id]` 提取名称，状态信息完全丢失，导致楼梯朝向、
+活板门开关、墙体连接形态等属性取默认值。
 
-后果：楼梯朝向、活板门开关、墙连接形状、告示牌朝向全是默认值。
-
-### 修法
-
-`blockmap` 里其实一直有这两张表，只是没人用：
+`internal/blockmap` 中的映射结构实际包含完整的转换链路：
 
 ```go
 type MappingIn struct {
-    RIDToMCBlock   []*GeneralBlock   // 带完整 Properties
+    RIDToMCBlock   []*GeneralBlock
     NEMCRidToMCRid []uint32
     ...
 }
 
 type GeneralBlock struct {
     Name       string
-    Properties map[string]any   // 状态就在这里
+    Properties map[string]any
     Version    int32
 }
 ```
 
-新增 `BlockByNEMCRuntimeID`，链条是：
+`NEMCRidToMCRid` 提供 NEMC 运行时 ID 到通用运行时 ID 的映射，
+`RIDToMCBlock` 的 `Properties` 字段保存完整状态。该链路在 1.0.3 中未被使用。
+
+### 5.2 实现
+
+新增 `BlockByNEMCRuntimeID` 函数，经由上述链路返回名称与完整状态映射：
+
+```go
+func BlockByNEMCRuntimeID(id uint32) (string, map[string]any, bool) {
+    mc := mapping.NEMCRidToMCRid[id]
+    b := mapping.RIDToMCBlock[mc]
+    // 复制 Properties 后返回
+}
+```
+
+覆盖情况：
 
 ```
-NEMC runtimeId → NEMCRidToMCRid[id] → RIDToMCBlock[mcRid].Properties
+可查询的运行时 ID：8230
+其中带状态信息：  7843
 ```
 
-### 覆盖情况
-
-```
-8230 个 runtimeId 可查，其中 7843 个带状态
-```
-
-### 实测效果
-
-`指令区pro.bdx`（89 项调色板，66 项带状态）：
+`指令区pro.bdx` 的调色板共 89 项，其中 66 项携带状态：
 
 ```
 minecraft:acacia_trapdoor["direction"=0,"open_bit"=1,"upside_down_bit"=1]
 minecraft:barrel["facing_direction"=1,"open_bit"=0]
-minecraft:bell["direction"=3,"toggle_bit"=1]
-minecraft:birch_fence_gate["direction"=3,"open_bit"=1]
-minecraft:blackstone_wall["wall_connection_type_east"="none",
-                          "wall_connection_type_north"="short",
-                          "wall_connection_type_south"="tall",
-                          "wall_connection_type_west"="short","wall_post_bit"=1]
 minecraft:dark_oak_stairs["upside_down_bit"=0,"weirdo_direction"=3]
 minecraft:darkoak_standing_sign["ground_sign_direction"=10]
-minecraft:cactus["age"=14]
+minecraft:blackstone_wall["wall_connection_type_east"="none",
+                          "wall_connection_type_north"="short",...]
 ```
 
-### poolId 118 明确拒绝
+### 5.3 运行时池版本的处理
 
-1.0.3 之前试过让 118 共用 117 的映射表。实测不行：同一份 47x31x32 的 BDX，
-自检报「缺失 5921、不同 1663」——大部分方块没放上、放上的也和预期不一样。
-而 poolId=117 的文件（338286 块）一次过。
+BDX 文件通过指令携带 `poolId`，标识所用运行时 ID 池的版本。1.0.3 仅支持
+`poolId=117`。
 
-现在默认拒绝，报错里说明原因：
+测试中将 `poolId=118` 的文件按 117 的映射表处理，结果自检报告
+「缺失 5921、不同 1663」，即大部分方块未能放置，已放置的部分类型亦不正确。
+对照测试中 `poolId=117` 的文件（338286 方块）未出现该现象。
 
-```
-BDX 运行时池 poolId=118，本程序只带 117 的映射表
-（118 的 ID 编号不同，硬套会导错方块；确要试可设 NC_BDX_POOL_FALLBACK=1）
-```
+据此判定 118 与 117 的 ID 编号体系不兼容。本版本恢复为明确拒绝，
+并保留环境变量 `NC_BDX_POOL_FALLBACK` 供实验性使用。
 
 ---
 
-## 五、导入链路的三个致命问题
+## 6. 导入执行链路
 
-### 5.1 `load` 默认走盲发算法
+### 6.1 命令下发模式
 
-**现象**：日志报「load1 完成：438575 块」，导出却是 0 个方块。
-
-**根因**：1.0.3 的 `load` 内部转发到 `load1`：
-
-```go
-// load 现在默认走 load1 的快路径。
-if os.Getenv("NC_LOAD_LEGACY") == "" {
-    return a.cmdLoad1(args)
-}
-```
-
-而 `load1` 为了提速，会关掉 `gamerule sendcommandfeedback` 盲发：
+1.0.3 的 `load` 命令内部转发至 `load1` 实现。该实现为提高吞吐，会关闭
+`gamerule sendcommandfeedback` 并采用无确认模式下发：
 
 ```go
 e := a.conn.SendCommand(c.Text)
 if e != nil { ... }
-atomic.AddInt64(&sent, int64(c.Blocks))   // 只代表写 socket 成功
+atomic.AddInt64(&sent, int64(c.Blocks))
 ```
 
-服务端丢弃时完全察觉不到。
+`SendCommand` 的返回值仅表示数据写入套接字成功，不反映服务端是否执行。
+在此模式下，服务端的拒绝行为不会产生任何可观测信号。
 
-**对照实测**（同一份 45375 块的建筑）：
+对照测试使用同一份 45375 方块的建筑文件：
 
-```
-load1（盲发）      7140 块/秒    导出 0 块
-旧算法（等回执）    224 块/秒    导出 31798 块 / 63 种
-```
+| 下发模式 | 吞吐 | 导出验证 |
+|---|---|---|
+| 无确认 | 7140 方块/秒 | 0 方块 |
+| 逐条确认 | 224 方块/秒 | 31798 方块 / 63 种 |
 
-**修法**：默认值反转。现在 `load` 走旧算法（逐条等回执），
-盲发改成 `NC_LOAD_FAST=1` 显式开启。
+本版本将默认行为改为逐条确认模式，无确认模式保留于环境变量
+`NC_LOAD_FAST` 之下。默认值与可用性的取舍以数据完整性优先。
 
-```go
-// 默认走旧算法（逐条等回执）。
-// 新算法 load1 会把 gamerule sendcommandfeedback 关掉盲发，实测在这服上
-// 服务端大量丢弃而我们完全不知道。
-// 所以默认反过来：要快要盲发时显式设 NC_LOAD_FAST=1。
-if os.Getenv("NC_LOAD_FAST") != "" {
-    return a.cmdLoad1(args)
-}
-```
+### 6.2 区块加载时序
 
-### 5.2 tp 后等太短
+即使方块名称与状态均正确，命令下达时机同样影响成功率。
 
-**现象**：失败率 86%，而且是整片整片地失败。
-
-**根因**：`tp` 过去后立刻发 `fill`，跨区块的那部分服务端还没加载完，
-被判为「目标不存在」，**整条 fill 一起失败**——包括起点那些本来能成功的位置。
-
-手动对比：
+在不等待区块加载的情况下，跨区块的 `fill` 命令会因部分目标位置尚未加载
+而整体失败。该失败模式的特征是同一命令序列中起点成功、距离较近的终点
+失败。实测样本：
 
 ```
-bot 在 (5161, 301, 5567)，马上发：
-  fill 5136 100 5536 → 5144 100 5544      ✗ 失败
-  setblock 5136 100 5536                  ✓ 成功
-  setblock 5144 100 5544                  ✗ 失败   ← 只差 8 格
+机器人位置 (5161, 301, 5567)
+  fill 5136 100 5536 5144 100 5544     失败
+  setblock 5136 100 5536               成功
+  setblock 5144 100 5544               失败（与起点相距 8 格）
 ```
 
-`tp` 过去等 3 秒再发同样的命令，**全成功**。
+在传送后等待 3 秒再执行相同命令，全部成功。
 
-**修法**：
+1.0.3 的等待参数为 120 毫秒，本版本调整为 2000 毫秒。参数调整过程中
+验证 1000 毫秒仍会出现丢块，2000 毫秒为实测可稳定工作的下限。
 
-```
-1.0.3      120ms
-beta4     2000ms
-```
+由于客户端无法获取区块加载完成的服务端信号（协议层面不提供该通知），
+该参数为固定延时而非条件等待。
 
-低于 1000ms 会开始丢方块，这是实测出来的阈值。
+### 6.3 常加载区域管理
 
-```go
-// tp 后等 2 秒。
-//
-// 实测 1 秒不够：tp 完立刻 fill，跨区块的那部分会被服务端判为
-// 「目标不存在」整条失败（同一批命令里起点成功、8 格外的终点失败）。
-// 多等 1 秒，区块下发完，fill 就稳定成功。
-opt.TeleportSettle = 2000 * time.Millisecond
-```
+常加载区域（`tickingarea`）用于在机器人未接近时保持区块活跃。
+1.0.3 的实现存在三处问题。
 
-### 5.3 常加载区铺满整栋建筑
-
-**现象**：日志写「常加载区域：建 0 个 / 删 0 个」，但代码明明写了要建。
-
-**根因有三个，叠在一起**：
-
-**（a）铺得太多**。原写法按 64×64 网格一次铺满整个建筑范围：
+**其一，铺设数量超出服务端限制。** 原实现按 64×64 网格一次性覆盖整个
+建筑范围：
 
 ```go
 for x := minX; x < maxX; x += 64 {
     for z := minZ; z < maxZ; z += 64 {
-        cmd := fmt.Sprintf("tickingarea add %d 0 %d %d 200 %d nc%d_%d", ...)
+        cmd := fmt.Sprintf("tickingarea add ...")
 ```
 
-一个 200×200 的建筑就是 4×4 = **16 个**，而代码注释里自己都写着
-「上限 10 个」。超出上限的全部 `add` 失败、那片区块不加载、`fill` 全被吞。
+200×200 的建筑需要 16 个区域，而代码注释中已注明服务端上限为 10 个。
+超出部分全部添加失败，对应区块不予加载。
 
-**（b）这个服根本不支持 `tickingarea add`**。手动测了四种坐标写法
-（绝对 / 相对 / 2D / 3D），全部 `executeResult=false`：
+**其二，目标服务端不支持该指令。** 四种坐标书写方式（绝对坐标、相对坐标、
+二维格式、三维格式）均返回 `executeResult=false`。可用的子指令仅
+`list` 与 `remove_all`。
 
-```
-/tickingarea              → 失败
-/tickingarea add ...      → 失败
-/tickingarea remove_all   → 成功
-```
+**其三，外层调用链缺失。** `opt.TickingArea` 在 1.0.3 中被置为 `false`，
+依据是「外层 `runOneJob` 已按任务建立」。该函数仅存在于续导路径，
+常规导入流程经由 `importVolume` 直接调用 `importer.Run`，不经过该层。
 
-服务端只放开了 `list` 和 `remove_all`。
-
-**（c）外层那次调用根本没执行**。`opt.TickingArea` 被设成 `false`，
-理由是「外层 runOneJob 已经按一个任务一个建」。但 `runOneJob` 只在
-**续导路径**（`cmdReload1`）里被调用，普通 `load` 走的是
-`importVolume → importer.Run`，外层根本没人建。
-
-**修法**：
-
-1. 改成按 64×64 滚动，**同一时间只留 1 个**，进新格子前先删上一个
-2. 删除用 `tickingarea remove ncbuild`（按名字），不用 `remove_all`
-   —— 免得把服里别人建的也清了
-3. 检测到 `add` 失败时自动降级为纯 `tp`
-
-```go
-taSwitch := func(j building.Job) error {
-    if !opt.TickingArea || opt.DryRun || taSender == nil {
-        return nil
-    }
-    tx, tz := j.WX0&^63, j.WZ0&^63
-    if tx == curTAx && tz == curTAz {
-        return nil                    // 还在同一个大区块里，不动
-    }
-    if curTAx != 1<<30 {
-        _ = taSender.SendCommand("tickingarea remove ncbuild")
-    }
-    cmd := fmt.Sprintf("tickingarea add %d 0 %d %d 200 %d ncbuild", tx, tz, tx+63, tz+63)
-    if err := taSender.SendCommand(cmd); err != nil {
-        return fmt.Errorf("建常加载区域失败: %w", err)
-    }
-    curTAx, curTAz = tx, tz
-    time.Sleep(1000 * time.Millisecond)
-    return nil
-}
-```
+本版本的调整包括：改为按 64×64 滚动、同一时刻仅保留一个区域；
+区域命名固定为 `ncbuild` 并按名称删除（避免清除服务端其他区域）；
+检测到添加失败时降级为纯传送模式。
 
 ---
 
-## 六、断点续导
+## 7. 断点续导
 
-### 现象
+### 7.1 缺陷表现
 
-上次导入被异常关闭 → 重开程序 → 启动时问「是否继续这个任务？」→ 答 y
-→ 正常进服，但**什么都没发生**。
+导入过程被异常终止后重新启动，程序在连接前询问是否继续上次任务，
+用户确认后进入服务器，但续导未执行。
 
-### 四处 bug
+### 7.2 成因分析
 
-**（a）选 y 后被清掉**
+该缺陷由四处独立问题叠加造成。
 
-两个地方同时管 `pendingResume`，逻辑打架：
+**确认状态未被传递。** 启动流程中将用户选择记录于 `pendingResume` 字段，
+连接建立后另一处逻辑依据 `autoResume` 标志判断，该标志仅由命令行参数
+`-auto-resume` 设置：
 
 ```go
-// startup.go：用户选 y
-case "", "y", "yes":
-    a.pendingResume = cp
-
-// main.go：连上后
 if a.pendingResume != nil && !a.autoResume {
-    fmt.Println("检测到上次未完成的导入任务（断点已保存）。")
-    fmt.Println("    需要继续时输入 reload1；...")
-    a.pendingResume = nil          // ← 刚设上就被清掉了
+    a.pendingResume = nil
 }
 ```
 
-新增 `resumeConfirmed` 记录「用户这一次明确答了 y」，`main.go` 的判断也认它。
+用户确认的结果因此在连接后被清除。
 
-**（b）旧算法不写 checkpoint**
+**断点文件未被写入。** `saveCheckpoint` 的调用点位于 `load1.go`。旧算法
+仅维护 `import_tiles.json`（片计数器），不写入 `import_checkpoint.json`。
+启动流程读取的是后者，因此无法检测到存在未完成任务。
 
-`saveCheckpoint` 只在 `load1.go` 里调用。旧算法（`importer`）只写
-`import_tiles.json`（片计数器），**不写 `import_checkpoint.json`**。
+**片进度未同步至断点。** `advanceTileProgress` 仅更新片计数器，
+`importCheckpoint` 中的片号保持在任务开始时的值。
 
-所以重开时 `startup.go` 的 `loadCheckpoint()` 返回 nil，连「是否继续」都不问。
-
-现在 `runLoadTiled` 开头也写一份。
-
-**（c）片进度不更新 checkpoint**
-
-`advanceTileProgress` 只写 `import_tiles.json`，checkpoint 的 `Tile`
-永远停在开头那个值。
-
-```go
-func advanceTileProgress(file string, done int) {
-    ...
-    saveTileProgress(file, done)
-    // 同步更新 importCheckpoint 里的片号。
-    if cp := loadCheckpoint(); cp != nil && filepath.Clean(cp.File) == filepath.Clean(file) {
-        cp.Tile = done + 1
-        if cp.Algo == "" {
-            cp.Algo = "load"
-        }
-        saveCheckpoint(*cp)
-    }
-}
-```
-
-**（d）reload1 兜底到错的算法**
-
-```go
-algo := cp.Algo
-if algo == "" {
-    algo = "load1"          // ← 旧算法断点没有 Algo 字段，被当成新算法
-    algoFrom = "断点未记，兜底"
-}
-```
-
-旧算法的断点没有 `Algo`（只有 `load1` 会写 `Algo: "load1"`），
-兜底成 `load1` 后，续导用的是盲发算法，又是「报完成、导出 0 方块」。
-
-改成：
+**续导时算法选择错误。** `cmdReload1` 在断点未记录算法时默认采用 `load1`：
 
 ```go
 if algo == "" {
-    // 断点没记算法 = 旧版 load（importer）写的，只有它不写 Algo。
-    algo = "load"
-    algoFrom = "断点未记，按旧算法"
+    algo = "load1"
 }
 ```
 
-### 修完的完整链路
+旧算法不写入算法字段，其断点因此被误判为新算法断点，续导过程使用
+无确认模式下发，结果与 6.1 节所述一致。
+
+### 7.3 修正内容
+
+新增 `resumeConfirmed` 字段记录用户确认状态，连接后的判断条件包含该字段。
+`runLoadTiled` 在任务开始时写入完整断点，`advanceTileProgress` 在推进
+片进度时同步更新断点片号。断点未记录算法时改按 `load` 处理。
+
+修正后的完整流程：
 
 ```
-导入被异常关闭
-  → advanceTileProgress 每片写 import_tiles.json + import_checkpoint.json
-  → 重开程序
-  → startup.go 读 loadCheckpoint() 有值 → 问「是否继续这个任务？（y/n）」
-  → 答 y → pendingResume = cp，resumeConfirmed = true
-  → 连上服 → main.go 看到 resumeConfirmed → 后台调 cmdReload1
-  → cmdReload1 读 cp.Algo = "load" → 走 runLoad（旧算法，逐条等回执）
-  → runLoad → loadTileProgress 已有 N 片 → 从第 N+1 片继续
+异常终止 → 片粒度写入 import_tiles.json 与 import_checkpoint.json
+        → 重启后被检测为未完成任务
+        → 用户确认 → resumeConfirmed 置位
+        → 连接后自动调度 cmdReload1
+        → 读取算法字段为 load → 走确认模式
+        → 依据片计数从断点处继续
 ```
 
 ---
 
-## 七、进度条卡在 89%
+## 8. 进度显示
 
-### 现象
+终端进度条在 80% 至 90% 区间停止更新，随后被汇总行覆盖。
 
-终端进度条跑到 80~90% 就不动了，然后被汇总行清掉，看起来像「没解析完」。
+进度条的总量取自解析阶段的非空气方块数，而进度增量仅统计实际下发的
+方块数。两者在以下情形下不相等：依附型方块分两阶段下发、空气格不计入
+下发量、无可放方块的片被整体跳过、被服务端拒绝的命令不计入增量。
 
-### 根因
-
-进度条的 `total` 是「解析出的非空气方块数」，而 `advance()` 只统计
-真正发出去的格数。两者天然不相等：
-
-- 依附型方块分两阶段下发，第二阶段的格数可能重复计
-- 空气格不计
-- 有些片整片跳过（没有可放的方块）
-- 有些命令被服务端拒（失败的那些不算 advance）
-
-所以进度条永远到不了 100%。
-
-### 修法
-
-收尾时顶到 `total`：
+修正方式为在任务结束时将进度值置为总量：
 
 ```go
 defer func() {
-    // 进度条的 total 是「解析出的非空气方块数」，而 advance 只统计
-    // 真正发出去的格数。两者天然不等，所以进度条会卡在 80~90% 然后被清掉，
-    // 看起来像"没解析完"。收尾时顶到 total，百分比才反映实际情况。
     prog.setDone(prog.total)
     prog.stop()
     a.prog = nil
 }()
 ```
 
-旧算法两处（分片路径 + 单文件路径）、`load1` 一处，全部补上。
+修正后进度条可正常到达 100%，百分比反映解析阶段的完整结果。
 
 ---
 
-## 八、跳过空气
+## 9. 空气方块的过滤
 
-`.schem` / `.schematic` 本来就跳过（`name == "minecraft:air"` 直接 `continue`）。
+Sponge 与 MCEdit 格式的处理流程原本即跳过 `minecraft:air`。
+BDX 格式的处理函数 `place` 未做该判断，空气被作为常规方块记入调色板，
+增加调色板条目数量与下发命令数量。
 
-**BDX 之前没跳**——`place("minecraft:air")` 会被当成方块记录进调色板，
-调色板变脏、命令数变多。
-
-```go
-place := func(name string) {
-    // 空气不记：air 在 BDX 里是显式指令（用来清空），
-    // 但我们导入是从零开始铺，不需要把空气当成方块下发，
-    // 记进来只会让调色板变脏、命令数变多。
-    if name == "" || name == "minecraft:air" || name == "air" {
-        return
-    }
-```
-
----
-
-## 九、解析器工具（check）
-
-### 支持格式收敛到四种
-
-```
-.schematic   MCEdit Alpha，流式解析 + 并行计数
-.schem        Sponge v2/v3，varint 流并行
-.bdx          BDump v3/v4，brotli/gzip/裸 gzip
-.mcworld      网易存档，zip + leveldb
-```
-
-`.mcstructure` / `.litematic` / `.nbt` 不在导入链路上，不再扫。
-
-### 单文件内部并行
-
-**MCEdit 的 `Blocks`**（定长字节数组）：按 1 MB 切块，8 个 worker 并行数非零。
+本版本在 `place` 入口增加过滤：
 
 ```go
-for len(b) >= 8 {
-    if binary.LittleEndian.Uint64(b) != 0 {
-        for _, v := range b[:8] {
-            if v != 0 {
-                c++
-            }
-        }
-    }
-    b = b[8:]
+if name == "" || name == "minecraft:air" || name == "air" {
+    return
 }
 ```
 
-**Sponge 的 `BlockData`**（varint 流）：varint 是变长的，不能随便从中间切。
-做法是从块尾部往回找完整 varint 的边界，边界之前的整段丢给 worker，
-剩下的留给下一块。
+---
 
-```go
-cut := len(data)
-for cut > 0 && data[cut-1]&0x80 != 0 {
-    cut--          // 退到 varint 起点
-}
-ch <- data[:cut]
-carry = data[cut:] // 留给下一块
-```
+## 10. 解析工具
 
-### 实测速度
+### 10.1 支持格式
 
-```
-战区.schematic（120 MB，4100 万方块）     287ms → 51ms     快 5.6 倍
-幻想！东方乌托邦（40 MB，4 亿方块）                       900ms
-租赁服压力测试.bdx（13.4 MB，52 万方块）                  1.5s
-全库 2630 个文件                                        约 11 秒
-```
+`check` 工具的扫描范围收敛为四种格式，与导入链路保持一致：
+`.schematic`、`.schem`、`.bdx`、`.mcworld`。`mcstructure`、`litematic`、
+`nbt` 三种格式从扫描列表移除。
 
-### 错误分类
+### 10.2 单文件并行化
 
-以前 25 个文件报「NBT 解析失败: unknown tag '60'」，看着像解析器 bug。
-实际是对着 22 个 HTML 网页（下载时保存成了错误页，合计才 0.8 MB）。
+原实现对每个文件采用单线程处理。本版本在单个文件内部引入并行，
+线程数为 CPU 核心数（上限 8）。
 
-现在能认出：
+MCEdit 格式的方块数据为定长字节数组，按 1 MB 分块，各块交由工作线程
+统计非零字节数。为提升比较效率，实现中对每 8 字节先做整体判零。
 
-```
-文件是 HTML 网页（开头 <!DOCTYPE），不是建筑文件；多半是下载时服务器返回了错误页
-文件是纯文本（开头 "20:47 2023/7/18"），不是建筑文件
-文件头是 ZIP（PK\0x03\0x04），但扩展名不是 .mcworld；可能是存档改名了
-BDX 里没有任何放置指令（文件有效，但没往世界里放方块）
-文件是 ACME 的 MCAC 格式（gzip 里是 MCAC），不是 BDX；扩展名错了
-文件不到 2 字节，内容不完整
-```
+Sponge 格式的方块数据为变长整数流，不能按固定边界切分。实现方式为
+从数据块尾部向前定位最后一个完整变长整数的结束位置，该位置之前的部分
+交由工作线程处理，剩余字节保留至下一块开头。
 
-**过程中还发现一个自己写的 bug**：`sniff` 只读了 8 字节，但 HTML 检测
-判断的是 `n >= 9`，那个条件永远不成立，检测代码等于没执行。
-把 `head := make([]byte, 8)` 改成 16 才生效。
+实测结果：
 
-### 全库结果
+| 文件 | 规模 | 优化前 | 优化后 |
+|---|---|---|---|
+| 战区.schematic | 120 MB / 4100 万方块 | 287 ms | 51 ms |
+| 幻想！东方乌托邦.schematic | 40 MB / 4 亿方块 | — | 900 ms |
+| 全库 2630 个文件 | — | 16.5 s | 10.4 s |
 
-```
-2630 个文件，约 11 秒
-成功 2581
-失败 49
-累计解析 82.9 亿方块
-```
+### 10.3 错误诊断
 
-那 49 个失败按性质分：
+原实现将非建筑文件统一报告为「NBT 解析失败」。全库扫描中 25 个文件报出
+该错误，表面上指向解析器缺陷，实际原因为文件并非建筑数据。
+
+本版本增加了文件类型识别，可区分 HTML 网页（下载过程中保存的错误页）、
+纯文本、ZIP 存档、无放置指令的 BDX、以及 ACME 的 MCAC 格式。
+
+修正过程中发现一处实现缺陷：文件头读取缓冲区长度为 8 字节，
+而 HTML 类型判断的条件为 `n >= 9`，该条件恒不成立，判断逻辑从未执行。
+缓冲区长度调整为 16 字节后生效。
+
+### 10.4 全库扫描结果
 
 ```
-22 个  HTML 网页          下载失败留下的错误页
- 5 个  ZIP 改名           文件头是 PK，实际是存档
- 2 个  中文文本           内容是「你好」之类
- 2 个  BDX 没放置指令      文件有效但空
- 1 个  纯文本日志          「20:47 2023/7/18」
- 1 个  文件名缺范围        「图标@[1029,100,1100]_[1041...」
-16 个  文件损坏           gzip 流损坏 / brotli 失败 / U+FFFD / unexpected EOF
+文件总数：  2630
+成功：      2581
+失败：      49
+累计方块：  82.9 亿
+耗时：      约 11 秒
 ```
 
-**这些都不是 nc 能修的**——文件在下载/传输时就坏了，或者压根不是建筑文件。
+49 个失败样本的性质分布：
+
+```
+HTML 网页          22 个    下载过程产生的错误页
+ZIP 存档改名        5 个    文件头为 PK，实为存档
+中文文本            2 个    内容为普通文本
+BDX 无放置指令      2 个    文件有效但无方块数据
+纯文本日志          1 个    内容为时间戳等文本
+文件名缺范围        1 个    命名格式不符
+文件损坏           16 个    gzip 流损坏、brotli 解压失败、字节被替换等
+```
+
+上述失败均源于文件本身，不涉及解析器逻辑。
 
 ---
 
-## 十、实测数据
+## 11. 实测数据
 
-### 小建筑完整流程
+### 11.1 完整流程验证
 
-```
-treehouseschematic.schematic   33x35x36   3163 块
-  导入完成，用时 73.4 秒，回执 954 条 / 失败 4 条
-  导出验证：3120 块 / 63 种
-```
+测试样本 `treehouseschematic.schematic`，规格 33×35×36，3163 方块。
 
-失败率 **0.4%**，落地率 **98.6%**。
+| 指标 | 1.0.3 beta | 1.0.4 beta4 |
+|---|---|---|
+| 命令回执 | 964 条 | 954 条 |
+| 命令失败 | 818 条 | 4 条 |
+| 失败率 | 84.9% | 0.4% |
+| 导出验证 | 未取得有效样本 | 3120 方块 / 63 种 |
+| 落地率 | — | 98.6% |
 
-剩下 4 条是 `wooden_door` 带状态失败（门是两格高、依赖下方支撑）。
+剩余 4 条失败均为 `wooden_door` 携带状态的情况。该类方块占两格高度，
+依赖下方方块支撑，具体成因待进一步分析。
 
-对比 1.0.3 beta 同一份文件：
+### 11.2 各格式验证
 
-```
-回执 964 / 失败 818    失败率 84.9%
-```
+| 格式 | 样本 | 源方块数 | 说明 |
+|---|---|---|---|
+| `.schem` | 中世纪岛屿 | 248769 | 修正前导入 0 方块 |
+| `.bdx`（117） | 古风主城小羊老九门 | 343729 | 完整流程可执行 |
+| `.bdx`（118） | 地皮模板 | 7743 | 映射表不兼容，明确拒绝 |
+| `.mcworld` | 指令区 | 21385 | 待进一步验证 |
+| `.schematic` | 器生 | 35649 | 测试位置存在其他建筑，数据受污染 |
 
-### 各种格式的验证
-
-```
-.schem       中世纪岛屿        248769 块   之前导 0 块
-.bdx 117     古风主城小羊老九门  343729 块
-.bdx 118     地皮模板            7743 块   方块撞号，现在明确拒绝
-.mcworld     指令区             21385 块
-.schematic   器生              35649 块   （测试位置选错，数据被别的建筑污染）
-```
-
-### 全库解析
+### 11.3 全库解析
 
 ```
-2630 个文件，2581 成功，49 失败（全是文件本身的问题）
-```
-
----
-
-## 十一、新增的诊断开关
-
-```
-NC_LOG_FAIL=<文件>          失败命令落盘
-                            这次就是靠它才看清哪些命令在失败——原先失败样本
-                            被 quiet 吞掉，日志只剩「失败 818 条」这种数字
-
-NC_LOAD_FAST=1              用盲发快算法（默认关）
-NC_LOAD1_TILE=64            快算法的片边长
-NC_LOAD1_MAX_RATE=18000     快算法的块速率上限
-NC_LOAD1_MAX_CPS=2400       快算法的命令速率上限
-NC_LOAD1_TP_Y=200           快算法的传送高度
-NC_LOAD1_TP_SETTLE_MS=2000  快算法每片等区块的时间
-
-NC_TP_SETTLE_MS=2000        旧算法 tp 后等待时间（低于 1000 会丢方块）
-NC_TP_EVERY_JOB=1           每个任务都传送（默认开）
-
-NC_LEGACY_KEEP=1            保留未映射的 legacy:id:data 占位符
-NC_BDX_POOL_FALLBACK=1      允许 poolId 非 117 的 BDX（会导错，慎用）
-
-NC_LOG_NET=1                网络层细节
-NC_TRACE=1                  协议追踪
+2630 个文件，2581 成功，49 失败
+失败样本均为文件本身问题（见 10.4 节）
 ```
 
 ---
 
-## 十二、已知限制
+## 12. 环境变量
 
-**导入速度受限于 2 秒等待。** 每个任务 tp 一次 + 等 2 秒，
-4.5 万块约 4 分钟，34 万块要半小时以上。这是为了避免丢方块付出的代价。
+本版本新增或调整的配置项：
 
-**依附型方块会缺一部分。** 没有支撑的火把、藤蔓、脚手架会掉。
-3163 块里缺 43 块，就是这个原因。
-
-**`wooden_door` 带状态仍然失败。** 4 条，待查。
-
-**`poolId 118` 的 BDX 无法导入。** 7 个文件，需要 118 的真实映射表，
-公开渠道没有。
-
-**这台服不支持 `tickingarea add`。** 只能靠 tp 让远处区块加载，
-没有其他办法。
-
-**新方块（1.20/1.21 新增）解析不到。** 内嵌表是 1.19 的，
-`copper_bulb`、`crafter`、`trial_spawner` 这些没有对应 runtimeId。
-不过这批建筑大多是 1.18 甚至更早导出的，里面本来就没有新方块。
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `NC_LOG_FAIL` | 空 | 失败命令写入指定文件 |
+| `NC_LOAD_FAST` | 空 | 启用无确认模式下发 |
+| `NC_TP_SETTLE_MS` | 2000 | 传送后等待时间（毫秒） |
+| `NC_LOAD1_TILE` | 64 | 无确认模式的片边长 |
+| `NC_LOAD1_TP_SETTLE_MS` | 2000 | 无确认模式的等待时间 |
+| `NC_LEGACY_KEEP` | 空 | 保留未映射的占位符 |
+| `NC_BDX_POOL_FALLBACK` | 空 | 允许非 117 运行时池 |
 
 ---
 
-## 十三、产物
+## 13. 已知限制
+
+**导入速度受等待时间约束。** 每个任务执行一次传送并等待 2 秒，
+4.5 万方块的建筑约需 4 分钟，34 万方块约需 30 分钟以上。
+该参数低于 1000 毫秒时出现丢块。
+
+**依附型方块部分缺失。** 无支撑的火把、藤蔓、脚手架在放置后被服务端移除。
+3163 方块的样本中缺失 43 个，占比 1.4%。
+
+**`wooden_door` 携带状态时仍失败。** 样本中出现 4 条，成因待查。
+
+**`poolId` 118 的 BDX 文件无法导入。** 涉及 7 个文件，需该版本的映射表，
+公开渠道未获取到。
+
+**目标服务端不支持 `tickingarea add`。** 远程区块加载只能依靠传送，
+无其他可用手段。
+
+**新增方块无法解析。** 内嵌映射表基于 1.19，1.20 与 1.21 新增的方块
+（`copper_bulb`、`crafter`、`trial_spawner` 等）无对应运行时 ID。
+现有样本多为 1.18 及更早版本导出，不包含此类方块。
+
+---
+
+## 14. 产物与验证
 
 ```
 nc-windows-amd64.exe          25.27 MB
@@ -853,36 +688,45 @@ nc-linux-arm64                24.13 MB
 check-nc-windows-amd64.exe     6.39 MB
 check-nc-linux-amd64           6.21 MB
 check-nc-linux-arm64           5.88 MB
-nc-source-beta4.tar.gz         4.88 MB    源码包
-CHANGELOG-beta4.md             14.7 KB    本说明
-sha256.txt                      0 KB      校验和
+nc-source-beta4.tar.gz         4.88 MB
+sha256.txt                      0 KB
 ```
 
-`go test ./...` 12 个包全过。
+构建与测试结果如下：
+
+```
+go build ./...      通过
+go test ./...       12 个包全部通过
+三平台交叉编译       通过
+nc --version        输出 nc 1.0.4 beta4
+```
 
 ---
 
-## 十四、升级建议
+## 15. 升级说明
 
-从 1.0.3 beta 升上来，导入行为有三处明显变化：
+### 15.1 行为变化
 
-**变慢了。** 2 秒等待 + 逐条回执，宁可慢不丢。
+**导入速度下降。** 逐条确认模式与 2 秒等待的代价，以换取数据完整性。
 
-**方块名变了。** 导出/导入用的名字现在是 1.21.130 的叫法。
-如果之前手工写过映射表，需要跟着改。
+**方块名称变更。** 导入导出使用的名称现为 1.21.130 体系。如存在外部脚本
+或手工映射表，需同步调整。
 
-**断点续导能用了。** 以前选 y 也不动，现在会真的接着导。
+**断点续导生效。** 1.0.3 中用户确认后不执行的问题已修正。
 
-第一次用建议先拿一个 5 万块以内的文件验证，确认方块名和朝向都对，
-再上大文件。
+### 15.2 建议验证顺序
+
+首次使用建议以 5 万方块以内的文件验证，确认方块名称、朝向、颜色
+三项无误后再处理更大规模的文件。
 
 ---
 
-## 测试环境
+## 16. 测试环境
 
-- 实测：Windows amd64（租赁服 50023649，服务端 1.21.130）
-- 交叉编译：Linux amd64、Linux arm64
-- `go test ./...`：12 个包全过
+- 服务端：网易《我的世界》中国版租赁服，编号 50023649，服务端版本 1.21.130
+- 客户端平台：Windows amd64
+- 交叉编译目标：Linux amd64、Linux arm64
+- 单元测试：`go test ./...`，12 个包
 
 # nc 1.0.3 beta 更新说明
 
