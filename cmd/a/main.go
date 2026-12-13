@@ -111,12 +111,16 @@ func main() {
 	botsFlag := fs.Int("bots", 0, "B 机器人数量（A 解析地址后直接 dial 入服，不走 world-enter）")
 	botsSerial := fs.Bool("bots-serial", false, "串行启动 B（排查用）")
 	multiBot := fs.Bool("multibot", false, "多机器人测试模式（配合 -bots / -resolve-only）")
-	versionFlag := fs.Bool("version", false, "打印版本号并退出")
+	// -v 和 -version 等价。Go 的 flag 不支持一个变量绑两个名字，
+	// 所以先声明一个 bool 再注册两次。
+	var versionFlag bool
+	fs.BoolVar(&versionFlag, "version", false, "打印版本号、构建时间和平台并退出")
+	fs.BoolVar(&versionFlag, "v", false, "同 -version")
 	autoResumeFlag := fs.Bool("auto-resume", false, "连上后自动续导上次未完成的任务（默认关：只提示，输入 reload1 才续）")
 	fs.Usage = usage
 	fs.Parse(os.Args[1:])
-	if *versionFlag {
-		fmt.Printf("nc %s\n", Version)
+	if versionFlag {
+		fmt.Printf("nc %s\n", BuildInfo())
 		return
 	}
 
