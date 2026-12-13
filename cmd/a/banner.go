@@ -117,11 +117,12 @@ func drawBanner(art []string) {
 
 	fmt.Println("  \x1b[36m╚" + bar + "╝\x1b[0m")
 
-	// 元信息
+	// 元信息。只留两项：构建时间（判断是不是最新版）和目标平台。
+	// 不再列内部开关 —— 用户不该为了正常使用去记 NC_LOAD_FAST / NC_LOG_FAIL 这些，
+	// 程序自己按安全的默认值走。
 	fmt.Println()
 	meta("build ", BuildTime)
 	meta("target", runtime.Version()+" · "+buildPlatform())
-	meta("var   ", varSummary())
 	fmt.Println()
 }
 
@@ -134,27 +135,6 @@ func bannerText() {
 // meta 打一行 "> 标签 值"
 func meta(label, value string) {
 	fmt.Printf("  \x1b[36m>\x1b[0m \x1b[90m%s\x1b[0m %s\n", label, value)
-}
-
-// varSummary 当前启用的开关。
-//
-// 和 neomega 的 var 行一个用意：出问题时先看这一行，
-// 比翻环境变量快，也能确认自己没设错。
-func varSummary() string {
-	on := func(name string, v bool) string {
-		if v {
-			return "\x1b[90m" + name + "\x1b[0m[\x1b[32myes\x1b[0m]"
-		}
-		return "\x1b[90m" + name + "\x1b[0m[\x1b[33mno\x1b[0m]"
-	}
-	fast := os.Getenv("NC_LOAD_FAST") != ""
-	return strings.Join([]string{
-		on("legacy", !fast),
-		on("fast", fast),
-		on("faillog", os.Getenv("NC_LOG_FAIL") != ""),
-		on("netlog", os.Getenv("NC_LOG_NET") != ""),
-		on("keep", os.Getenv("NC_LEGACY_KEEP") != ""),
-	}, " ")
 }
 
 // isTTY stdout 是不是字符设备。管道喂输入时是 false，

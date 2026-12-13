@@ -205,13 +205,7 @@ func usage() {
   help                          这份帮助
   quit                          退出
 
-也可以直接输入 MC 命令（以 / 开头），例如 /list、/gamerule sendcommandfeedback
-
-环境变量（常用）:
-  NC_TP_SETTLE_MS     传送后等待毫秒数，默认 2000
-  NC_LOAD_FAST=1      用无确认下发模式（快，但丢了你不知道）
-  NC_LOG_FAIL=<文件>  把失败命令写进文件，排查用
-  NC_LEGACY_KEEP=1    保留未映射的 legacy:id:data 占位符`)
+也可以直接输入 MC 命令（以 / 开头），例如 /list、/gamerule sendcommandfeedback`)
 }
 
 // App 程序状态
