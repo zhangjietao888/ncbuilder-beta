@@ -53,35 +53,24 @@ func artWidth(art []string) int {
 }
 
 // banner() 打横幅
+//
+// 默认始终画完整的 NCBUILDER 字符画，不管终端多宽。
+// 窄终端（手机竖屏 40~60 列）会折行，但至少一眼能认出是 NcBuilder。
+//
+// 只有显式设置 NC_BANNER 才换样式：
+//
+//	NC_BANNER=short   纯文本两行（脚本/日志场景）
+//	NC_BANNER=nc      只画 NC 两字母
 func banner() {
 	switch os.Getenv("NC_BANNER") {
 	case "short":
 		bannerText()
 		return
-	case "full":
-		// 强制全名，不管终端多窄
-		drawBanner(artNCBUILDER)
-		return
 	case "nc", "mid":
-		// 强制两字母版
 		drawBanner(artNC)
 		return
 	}
-
-	if !isTTY() {
-		bannerText()
-		return
-	}
-
-	w := uiTermWidth()
-	switch {
-	case w >= artWidth(artNCBUILDER)+6:
-		drawBanner(artNCBUILDER)
-	case w >= artWidth(artNC)+6:
-		drawBanner(artNC)
-	default:
-		bannerText()
-	}
+	drawBanner(artNCBUILDER)
 }
 
 // drawBanner 画带外框的横幅。
