@@ -41,6 +41,19 @@ var artNC = []string{
 	`╚═╝  ╚═══╝  ╚═════╝ `,
 }
 
+// artColors 字符画每行的颜色，从上到下做垂直渐变。
+//
+// 256 色序列从青（51）到品红（201），中间经过蓝紫。
+// 取 6 个采样点，正好对应 6 行。
+var artColors = []string{
+	"\x1b[38;5;51m",  // 青
+	"\x1b[38;5;45m",  // 亮青
+	"\x1b[38;5;39m",  // 天蓝
+	"\x1b[38;5;105m", // 蓝紫
+	"\x1b[38;5;141m", // 紫
+	"\x1b[38;5;201m", // 品红
+}
+
 // artWidth 一组 art 的显示宽度
 func artWidth(art []string) int {
 	w := 0
@@ -80,7 +93,7 @@ func banner() {
 func drawBanner(art []string) {
 	// 副标题（可能比 art 宽）
 	sub := []string{
-		"\x1b[1mnc\x1b[0m " + Version + " · 我的世界机器人客户端",
+		"\x1b[38;5;51m\x1b[1mnc\x1b[0m " + Version + " · 我的世界机器人客户端",
 		"网易中国版 · 租赁服 · 建筑导入 / 导出",
 	}
 
@@ -96,13 +109,17 @@ func drawBanner(art []string) {
 	fmt.Println()
 	fmt.Println("  \x1b[36m╔" + bar + "╗\x1b[0m")
 
-	// art
-	for _, a := range art {
+	// art：每行一个渐变色
+	for i, a := range art {
 		pad := inner - displayWidth(a)
 		if pad < 0 {
 			pad = 0
 		}
-		fmt.Printf("  \x1b[36m║\x1b[0m \x1b[1m%s\x1b[0m%s \x1b[36m║\x1b[0m\n", a, strings.Repeat(" ", pad))
+		color := "\x1b[1m"
+		if i < len(artColors) {
+			color = artColors[i]
+		}
+		fmt.Printf("  \x1b[36m║\x1b[0m %s%s\x1b[0m%s \x1b[36m║\x1b[0m\n", color, a, strings.Repeat(" ", pad))
 	}
 
 	// 分隔线 + 副标题
