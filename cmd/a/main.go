@@ -2526,21 +2526,7 @@ func splitArgs(line string) []string {
 }
 
 // banner 启动画面
-func banner() {
-	fmt.Println()
-	fmt.Println("  \x1b[36m+----------------------------------------------+\x1b[0m")
-	line := func(text string) {
-		pad := 44 - displayWidth(text)
-		if pad < 0 {
-			pad = 0
-		}
-		fmt.Printf("  \x1b[36m|\x1b[0m %s%s \x1b[36m|\x1b[0m\n", text, strings.Repeat(" ", pad))
-	}
-	line("\x1b[1mnc\x1b[0m " + Version + " · 我的世界机器人客户端")
-	line("网易中国版 · 租赁服 · 建筑导入/导出")
-	fmt.Println("  \x1b[36m+----------------------------------------------+\x1b[0m")
-	fmt.Println()
-}
+// banner 见 banner.go
 
 // runMCCommand 把一条 MC 命令发给服务端，并把服务端返回的内容打印出来
 //
