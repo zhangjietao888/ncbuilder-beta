@@ -543,8 +543,9 @@ func openBDXMode(raw []byte, statOnly bool) (*Volume, error) {
 			// NC_BDX_POOL_FALLBACK=1 强制当成 117 处理。
 			if pid != 117 {
 				if os.Getenv("NC_BDX_POOL_FALLBACK") == "" {
-					return nil, fmt.Errorf("BDX 运行时池 poolId=%d，本程序只带 117 的映射表"+
-						"（118 的 ID 编号不同，硬套会导错方块；确要试可设 NC_BDX_POOL_FALLBACK=1）", pid)
+					return nil, fmt.Errorf("这个 BDX 用的是 poolId=%d 的方块编号体系，本程序只支持 117。\n"+
+						"        118 与 117 的 ID 语义不同，套用会导出错位方块，所以这里直接拒绝。\n"+
+						"        建议：换一份 poolId 117 导出的 BDX，或者让导出方用 117 的映射表重新导出", pid)
 				}
 			}
 		case 32: // PlaceRuntimeBlock(runtimeId u16)

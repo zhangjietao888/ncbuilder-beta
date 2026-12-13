@@ -421,3 +421,39 @@ func readFileWithProgress(path string) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
+
+// OpenWithHint 同 Open，但读文件失败时把当前工作目录带进错误里。
+//
+// 用户写相对路径（load 地铁.bdx）找不到文件时，原错误只有
+// 「open 地铁.bdx: The system cannot find the file specified.」——
+// 不知道自己是在哪个目录下找的。补一句 cwd 就能立刻定位。
+func OpenWithHint(path string) (*Volume, error) {
+	v, err := Open(path)
+	if err == nil {
+		return v, nil
+	}
+	if !strings.Contains(err.Error(), "open ") && !strings.Contains(err.Error(), "cannot find") {
+		return nil, err
+	}
+	wd, wderr := os.Getwd()
+	if wderr != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("%w\n        当前工作目录：%s\n        可以用绝对路径，或先 cd 到文件所在目录", err, wd)
+}
+
+// OpenTileSourceWithHint 同 OpenTileSource，失败时带上工作目录。
+func OpenTileSourceWithHint(path string) (TileSource, error) {
+	src, err := OpenTileSource(path)
+	if err == nil {
+		return src, nil
+	}
+	if !strings.Contains(err.Error(), "open ") && !strings.Contains(err.Error(), "cannot find") {
+		return nil, err
+	}
+	wd, wderr := os.Getwd()
+	if wderr != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("%w\n        当前工作目录：%s\n        可以用绝对路径，或先 cd 到文件所在目录", err, wd)
+}

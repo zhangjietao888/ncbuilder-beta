@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -51,13 +52,24 @@ type Credential struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// ConfigDir 返回配置目录（%APPDATA%\a）
+// ConfigDir 返回配置目录（%APPDATA%\nc）。
+//
+// 老版本这里写死成 "a"（Go 包名 cmd/a），于是用户的凭据、断点、
+// 进度文件全落在 %APPDATA%\a 下 —— 看目录名完全不知道是谁的。
+// 现在改成 nc，和 %LOCALAPPDATA%\nc\assets 保持一致。
+//
+// 迁移：首次调用时如果新目录不存在、旧目录存在，就把整个旧目录搬过来。
+// 只搬一次，之后不再看旧目录。
 func ConfigDir() string {
-	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
-		return filepath.Join(dir, "a")
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, ".config")
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".a")
+	newDir := filepath.Join(base, "nc")
+	oldDir := filepath.Join(base, "a")
+	migrateOnce.Do(func() { migrateOldDir(oldDir, newDir) })
+	return newDir
 }
 
 // CredentialPath 凭据文件路径
@@ -206,4 +218,39 @@ func CachedServerPassword(serverCode string) string {
 		return ""
 	}
 	return c.ServerPassword
+}
+
+// migrateOnce 保证迁移只做一次（ConfigDir 会被频繁调用）
+var migrateOnce sync.Once
+
+// migrateOldDir 把旧目录 %APPDATA%\a 下的文件逐个复制到 %APPDATA%\nc。
+//
+// 为什么是逐文件而不是整个目录 rename：nc 目录可能已经存在
+// （actorcache 之类先建过），rename 会失败，迁移就悄悄跳过了。
+// 这里只补新目录里还没有的文件，已有的不覆盖 —— 用户在旧目录里
+// 改过的内容会被新目录里的同名文件挡住，是有意为之。
+func migrateOldDir(oldDir, newDir string) {
+	entries, err := os.ReadDir(oldDir)
+	if err != nil {
+		return // 旧目录不存在，没什么可迁的
+	}
+	if err := os.MkdirAll(newDir, 0o700); err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		dst := filepath.Join(newDir, name)
+		if _, err := os.Stat(dst); err == nil {
+			continue // 新目录已有，不覆盖
+		}
+		src := filepath.Join(oldDir, name)
+		data, err := os.ReadFile(src)
+		if err != nil {
+			continue
+		}
+		_ = os.WriteFile(dst, data, 0o600)
+	}
 }

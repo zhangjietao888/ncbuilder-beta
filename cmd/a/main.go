@@ -177,22 +177,41 @@ func usage() {
 用法:
   ` + prog + `                      交互引导进服（手机号 / 邮箱）
   ` + prog + ` -c <服号>            直接指定租赁服
+  ` + prog + ` -v                   看版本、构建时间、目标平台
 
 参数:
-  -c <服号>      租赁服号（就是 8 位数字那个）
+  -c <服号>      租赁服号（8 位数字）
   -p <密码>      租赁服密码（没密码可省略）
   -u <账号>      账号（手机号/邮箱）
   -P <密码>      账号密码
   -name <名字>   机器人显示名
   -notify <谁>   游戏内进度发送目标，默认 @a
   -no-notify     关闭游戏内进度
+  -v, -version   打印版本号 / 构建时间 / 目标平台并退出
+  -h, -help      这份帮助
 
 进服后可用命令:
-  load <文件> set <x> <y> <z>   导入建筑
-  status                        查看状态
-  restart                       重新进服（用上次的账号和服务器）
-  help                          帮助
-  quit                          退出`)
+  load <文件> set <x> <y> <z>   导入建筑（bdx / schem / schematic / mcworld）
+  export <名> <x1 y1 z1> <x2 y2 z2> [目录]
+                                把服务端一块区域导出成 .mcworld
+  stop                          中止当前导入/导出，机器人仍在游戏内
+  status                        连接状态、位置、回执统计、导入进度
+  pos                           只打印当前位置
+  restart                       用上次的账号和服务器重新进服
+  reload <x y z>                补导 16³ 区域
+  reload <x1 y1 z1 x2 y2 z2>    补导一块范围
+  reload1                       续导上一份任务（读断点接下去）
+  test                          导入内嵌的标准测试建筑
+  help                          这份帮助
+  quit                          退出
+
+也可以直接输入 MC 命令（以 / 开头），例如 /list、/gamerule sendcommandfeedback
+
+环境变量（常用）:
+  NC_TP_SETTLE_MS     传送后等待毫秒数，默认 2000
+  NC_LOAD_FAST=1      用无确认下发模式（快，但丢了你不知道）
+  NC_LOG_FAIL=<文件>  把失败命令写进文件，排查用
+  NC_LEGACY_KEEP=1    保留未映射的 legacy:id:data 占位符`)
 }
 
 // App 程序状态
@@ -345,6 +364,26 @@ func (a *App) Run() error {
 			if jerr := a.join(); jerr != nil {
 				return jerr
 			}
+		} else if isPasswordError(err) {
+			// 密码错：允许当场重输，最多 3 次。
+			//
+			// 原来直接 return，主程序打一句「按回车退出」就结束了 ——
+			// 用户输错一次就得重开程序（一路回车撞上有密码的服尤其常见）。
+			recovered := false
+			for attempt := 1; attempt <= 3; attempt++ {
+				if !a.promptServerPasswordAgain(attempt) {
+					break
+				}
+				if jerr := a.join(); jerr == nil {
+					recovered = true
+					break
+				} else if !isPasswordError(jerr) {
+					return jerr
+				}
+			}
+			if !recovered {
+				return err
+			}
 		} else {
 			return err
 		}
@@ -477,12 +516,29 @@ func (a *App) credLabel() string {
 
 // ensureServer 保证有服号与密码
 func (a *App) ensureServer() error {
+	// 服号必须是 8 位数字。
+	//
+	// 原来不做校验，用户在这里误输邮箱，会直接拿邮箱去检索租赁服，
+	// 报「没找到租赁服 xxx@xxx.com」，然后进 15 秒 × 4 次的重试循环、
+	// 白等一分钟。格式错应该当场重问。
 	if a.serverCode == "" {
-		fmt.Print("  租赁服号（8 位数字）：")
-		a.serverCode = strings.TrimSpace(a.ask())
-	}
-	if a.serverCode == "" {
-		return fmt.Errorf("没有服号")
+		for attempt := 0; attempt < 5; attempt++ {
+			fmt.Print("  租赁服号（8 位数字）：")
+			code := strings.TrimSpace(a.ask())
+			if code == "" {
+				return fmt.Errorf("没有服号")
+			}
+			if isServerCode(code) {
+				a.serverCode = code
+				break
+			}
+			fmt.Printf("  「%s」不是 8 位数字，重输（直接回车退出）\n", code)
+		}
+		if a.serverCode == "" {
+			return fmt.Errorf("服号格式不对（要求 8 位数字）")
+		}
+	} else if !isServerCode(a.serverCode) {
+		return fmt.Errorf("服号 %q 不是 8 位数字（-c 参数要求纯数字）", a.serverCode)
 	}
 	// 密码：命令行 -p 给了就不问；缓存里有也不问；都没有才提示。
 	//
@@ -511,6 +567,21 @@ func (a *App) ensureServer() error {
 		naccount.SaveServerPassword(a.serverCode, a.serverPass)
 	}
 	return nil
+}
+
+// promptServerPasswordAgain 进服被拒时重新问一次密码。
+//
+// 服务端返回「进服被拒: 密码错误」时，原来直接打「按回车退出」就结束了 ——
+// 用户输错一次就得重开程序。现在允许当场重输，最多 3 次。
+func (a *App) promptServerPasswordAgain(attempt int) bool {
+	fmt.Printf("\n  密码不对（第 %d/3 次）。重新输入租赁服密码（直接回车放弃）：", attempt)
+	pw := a.ask()
+	if pw == "" {
+		return false
+	}
+	a.serverPass = pw
+	naccount.SaveServerPassword(a.serverCode, pw)
+	return true
 }
 
 // ---- 进服 ----
@@ -926,11 +997,11 @@ func (a *App) startWatchdog() {
 
 // repl 交互命令循环
 func (a *App) repl() {
-	fmt.Println("  \x1b[36m可用命令\x1b[0m：load <文件> [set] <x> <y> <z> / export <文件> <x1 y1 z1> <x2 y2 z2> [保存目录] / status / help / quit")
-	fmt.Println("  也可以直接输入 MC 命令（以 / 开头），例如 /list、/gamerule sendcommandfeedback")
-	fmt.Println("  test（导入内嵌标准建筑，会询问导入坐标） / stop（中止当前导入，机器人仍在线）")
-	fmt.Println("  补导：reload <x> <y> <z> 补 16³，或 reload <x1 y1 z1 x2 y2 z2> 补范围")
-	fmt.Println("  导出：export <文件名> <x1 y1 z1> <x2 y2 z2> [保存目录]（不给目录就存到程序所在目录）")
+	// 启动只给最短提示，完整列表看 help。
+	//
+	// 原来这里印 5 行，和 help 的内容互相矛盾（help 多了 restart/reload1，
+	// 两边都没写 stop）。现在只留一句指向 help，避免两处不同步。
+	fmt.Println("  输入 \x1b[36mhelp\x1b[0m 看全部命令；以 / 开头的行会当成游戏命令直接发出去")
 	fmt.Println()
 	for {
 		if a.eof {
@@ -1033,6 +1104,13 @@ func (a *App) repl() {
 			// load = 旧算法（cmdLoad），load1 = 新算法（cmdLoad1），两者互不干扰。
 			// 后台执行：导入过程中仍可继续输入命令，stop 可中止。
 			args := append([]string(nil), fields[1:]...)
+			// 先做参数校验再宣布「已开始」——
+			// 原来 `load` 单敲会先打「导入已在后台开始（load ）」再报用法错，
+			// 看着像已经跑起来了，容易误导。
+			if err := validateLoadArgs(args); err != nil {
+				fmt.Println("  " + err.Error())
+				break
+			}
 			a.startImport("load "+strings.Join(args, " "), func() error { return a.cmdLoad(args) })
 		case "load1":
 			// 新算法：中线切 64x64、Y 整列、按方块种类并发（后台执行）
@@ -1423,6 +1501,10 @@ func (a *App) repl() {
 		case "export":
 			// 把服务端一块区域导出成 .mcworld
 			// 放后台：大区域要几分钟，期间 REPL 仍可输 stop 中止
+			if err := validateExportArgs(fields[1:]); err != nil {
+				fmt.Println("  " + err.Error())
+				break
+			}
 			a.startExport("export "+strings.Join(fields[1:], " "), func() error {
 				return a.cmdExport(fields[1:])
 			})
@@ -1506,10 +1588,20 @@ func (a *App) printStatus() {
 		state = fmt.Sprintf("静默 %v（超过 60 秒会被判定掉线）", idle.Round(time.Second))
 	}
 	fmt.Printf("  连接 %s\n", state)
-	fmt.Printf("  位置 %.1f %.1f %.1f  回执 %d 条  失败 %d 条\n",
+	// 回执/失败只统计本次连接（重连后清零），这样多轮导入不会互相污染
+	fmt.Printf("  位置 %.1f %.1f %.1f  回执 %d 条  失败 %d 条（本次连接）\n",
 		x, y, z, a.conn.CmdEcho(), a.conn.CmdFail())
 	if a.busy.Load() {
 		fmt.Println("  导入进行中")
+	}
+	// 断点与进度文件位置。
+	// 用户想清理续导进度、或者确认「任务到底记没记住」时要知道文件在哪。
+	if cp := loadCheckpoint(); cp != nil {
+		fmt.Printf("  断点 %s  第 %d/%d 片  算法 %s\n",
+			filepath.Base(cp.File), cp.Tile-1, cp.Tiles, cp.Algo)
+	}
+	if p := tileProgressPath(); p != "" {
+		fmt.Printf("  进度文件 %s\n", p)
 	}
 }
 
@@ -2002,7 +2094,7 @@ func (a *App) runLoad(path string, origin [3]int) error {
 	}
 
 	a.info("  解析 %s ...\n", filepath.Base(path))
-	v, err := building.Open(path)
+	v, err := building.OpenWithHint(path)
 	if err != nil {
 		return fmt.Errorf("解析失败：%w", err)
 	}
@@ -2032,7 +2124,7 @@ func (a *App) runLoadTiled(path string, origin [3]int, info *building.Volume) er
 	// 只解析一次：分段时每片都重新解压 1.5GB，时间全浪费在解压上。
 	// 大 .schematic 走流式源：解压到临时文件后按片读，内存不随文件增长。
 	a.info("  解析 %s ...\n", filepath.Base(path))
-	src, serr := building.OpenTileSource(path)
+	src, serr := building.OpenTileSourceWithHint(path)
 	if serr != nil {
 		return fmt.Errorf("解析失败：%w", serr)
 	}
@@ -3080,4 +3172,76 @@ func progName() string {
 		return "a"
 	}
 	return base
+}
+
+// isServerCode 服号必须是 8 位数字。
+//
+// 租赁服号是 8 位十进制数字，别的一律不接受 —— 用户在这里误输邮箱
+// 或手机号时，早报比拿去请求服务端再失败好得多。
+func isServerCode(s string) bool {
+	if len(s) != 8 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// validateLoadArgs load 的参数校验。只查「够不够」和「坐标像不像」，
+// 真正的解析留给后台任务 —— 这里的目标是不让明显错的命令进入执行态。
+func validateLoadArgs(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("用法：load <文件> [set] <x> <y> <z>\n        例：load 地铁.bdx set 6000 0 6000")
+	}
+	n := len(args)
+	// 末尾三个都是整数 → 有坐标
+	if n >= 3 {
+		var x, y, z int
+		if _, e1 := fmt.Sscanf(args[n-3], "%d", &x); e1 == nil {
+			if _, e2 := fmt.Sscanf(args[n-2], "%d", &y); e2 == nil {
+				if _, e3 := fmt.Sscanf(args[n-1], "%d", &z); e3 == nil {
+					return nil
+				}
+			}
+		}
+	}
+	return fmt.Errorf("用法：load <文件> set <x> <y> <z>（坐标是 3 个整数）\n        例：load 地铁.bdx set 6000 0 6000")
+}
+
+// validateExportArgs export 的参数校验。
+//
+// 坐标要 6 个整数（两组 xyz）。原来差一个也只报一行用法，
+// 没点明「缺几个」，用户得自己数。
+func validateExportArgs(args []string) error {
+	const need = 6
+	if len(args) < need+1 {
+		return fmt.Errorf("用法：export <名> <x1 y1 z1> <x2 y2 z2> [目录]（至少要文件名 + 6 个坐标，这次给了 %d 个参数）\n        例：export 我的建筑 0 64 0 63 127 63", len(args))
+	}
+	// 倒数 6 个应该是坐标（可能后面跟目录，所以从前 1+6 个位置取）
+	nums := 0
+	for i := 1; i < len(args) && i <= need; i++ {
+		var v int
+		if _, err := fmt.Sscanf(args[i], "%d", &v); err == nil {
+			nums++
+		}
+	}
+	if nums < need {
+		return fmt.Errorf("用法：export 的第 2~7 个参数必须是 6 个整数坐标（这次只认出 %d 个）\n        例：export 我的建筑 0 64 0 63 127 63", nums)
+	}
+	return nil
+}
+
+// isPasswordError 判断错误是不是「租赁服密码不对」。
+//
+// 服务端返回的原文是「进服被拒: 密码错误」，naccount 那层包成
+// 「取地址失败：进服被拒: 密码错误」。这里只看关键字，不依赖具体措辞层级。
+func isPasswordError(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := err.Error()
+	return strings.Contains(m, "密码错误") || strings.Contains(m, "password") && strings.Contains(m, "incorrect")
 }
