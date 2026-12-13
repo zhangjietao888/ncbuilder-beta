@@ -98,6 +98,10 @@ func (a *App) askReuseLast() {
 	case "", "y", "yes":
 		a.pendingResume = cp
 		a.reuseLast = true
+		// 关键：把"用户明确选了续导"记下来。
+		// 不记的话，连上后 main.go 会认为没加 -auto-resume 就当成"不要续导"，
+		// 把 pendingResume 清掉，什么都不做。
+		a.resumeConfirmed = true
 		fmt.Println()
 		fmt.Printf("  OK：进服后自动续导（从第 %d 片继续）\n", done+1)
 	default:

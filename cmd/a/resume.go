@@ -312,8 +312,9 @@ func (a *App) addTickingAreaForJob(j building.Job) error {
 		return nil
 	}
 
-	// 先清掉可能残留的（上一个任务删失败会占名额）
-	_ = a.conn.SendCommand("tickingarea remove_all")
+	// 先清掉同名残留（上一个任务删失败会占名额）。
+	// 按名字删而不是 remove_all：服里可能有别人建的常加载区，别一起清了。
+	_ = a.conn.SendCommand("tickingarea remove " + name)
 	time.Sleep(300 * time.Millisecond)
 	msg2, ok2, hasResult2, _ := a.conn.SendCommandResult(cmd, 1500*time.Millisecond)
 	if hasResult2 && ok2 {
@@ -349,6 +350,19 @@ func advanceTileProgress(file string, done int) {
 		return
 	}
 	saveTileProgress(file, done)
+	// 同步更新 importCheckpoint 里的片号。
+	//
+	// 片计数器（import_tiles.json）和断点（import_checkpoint.json）是两份文件：
+	// 前者给 load 自己用来跳过已完成的片，后者给 startup/reload 用。
+	// 以前只写前者，于是「导到一半被关掉 -> 重开」时 startup 读到的
+	// checkpoint 还停在很靠前的位置（或者根本没有），续导自然接不上。
+	if cp := loadCheckpoint(); cp != nil && filepath.Clean(cp.File) == filepath.Clean(file) {
+		cp.Tile = done + 1
+		if cp.Algo == "" {
+			cp.Algo = "load"
+		}
+		saveCheckpoint(*cp)
+	}
 }
 
 // loadTileProgress 已完成的片数（同一文件才算）
@@ -438,8 +452,11 @@ func (a *App) cmdReload1(args []string) error {
 	algo := cp.Algo
 	algoFrom := "断点"
 	if algo == "" {
-		algo = "load1"
-		algoFrom = "断点未记，兜底"
+		// 断点没记算法 = 旧版 load（importer）写的，只有它不写 Algo。
+		// 以前这里兜底成 load1，结果旧算法的断点被拿去跑新的盲发算法，
+		// 续完之后日志报完成、导出却一个方块都没有。
+		algo = "load"
+		algoFrom = "断点未记，按旧算法"
 	}
 	if v := os.Getenv("NC_RELOAD_ALGO"); v != "" {
 		algo, algoFrom = v, "NC_RELOAD_ALGO 覆盖"

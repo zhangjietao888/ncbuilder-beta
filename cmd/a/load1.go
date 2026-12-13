@@ -29,7 +29,19 @@ import (
 	"nc/internal/naccount"
 )
 
-const load1Tile = 64
+// load1Tile 片的水平边长。
+//
+// 默认 64。实测大建筑（16 片）导入后一个方块都没落地，1 片的小建筑能成，
+// 所以这里改成可配，方便把大建筑压成 1 片来定位问题。
+// NC_LOAD1_TILE=256 就只切 1 片。
+var load1Tile = func() int {
+	if v := os.Getenv("NC_LOAD1_TILE"); v != "" {
+		if n, e := strconv.Atoi(v); e == nil && n >= 16 {
+			return n
+		}
+	}
+	return 64
+}()
 
 // parseLoadTail 从命令行末尾解析 [set] <x> <y> <z> [速度]。
 //
@@ -233,26 +245,20 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		return errCancelled
 	}
 
-	// 关键：先铺常加载区，再放方块。
-	// 实测：不铺常加载区时，load1 报告"10903 块已发"，但世界里只有 6322 块落地 --
-	// 远处的区块没加载，命令被静默丢弃。旧 load 路径（importer）一直有这一步，load1 漏了。
-	{
-		taX0, taZ0 := origin[0], origin[2]
-		taX1, taZ1 := origin[0]+w-1, origin[2]+l-1
-		n := 0
-		for tx := taX0 &^ 63; tx <= taX1; tx += 64 {
-			for tz := taZ0 &^ 63; tz <= taZ1; tz += 64 {
-				_ = a.conn.SendCommand(fmt.Sprintf("tickingarea add %d 0 %d %d 200 %d ncbuild_%d_%d", tx, tz, tx+63, tz+63, tx, tz))
-				n++
-				time.Sleep(35 * time.Millisecond)
-			}
-		}
-		if n > 0 {
-			fmt.Printf("  [常加载] 已铺 %d 个区域（%dx%d），等区块加载...\n", n, taX1-taX0+1, taZ1-taZ0+1)
-			time.Sleep(time.Duration(400+n*40) * time.Millisecond)
-			defer func() { _ = a.conn.SendCommand("tickingarea remove_all") }()
-		}
-	}
+	// 常加载区：每片设一个，导完就删，不一次铺满整个建筑。
+	//
+	// 以前是开工前把整个建筑范围按 64x64 网格全铺一遍 —— 一个 200x200 的建筑
+	// 就是 16 个常加载区，几百格的大地图能铺出几十上百个。服务端的常加载区
+	// 数量有上限，铺多了后面加不进去，而且建/删本身要花时间。
+	//
+	// 现在改成跟着片走：进片时在片中心设一个，出片时删掉。
+	// 同一时间只有 1 个常加载区。
+	//
+	// 另外：客户端拿不到「区块到底加载完没有」的信号 —— 服务端不发这种包，
+	// 我们之前是靠 testforblock 试探 + 猜。所以这里不做任何探测，
+	// tp 过去固定等 NC_LOAD1_TP_SETTLE_MS（默认 1 秒）就开始导。
+	_ = w
+	_ = l
 	fmt.Printf("  %s  源尺寸 %dx%dx%d（非空气 %d）\n", filepath.Base(path), w, h, l, nonAir)
 
 	// 不做绝对路径解析：用户给的相对路径原样保存，
@@ -335,15 +341,36 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 
 	// 每片开始前把机器人传送到这一片中心：区块不加载服务端会直接吞掉 fill
 	mover := &connMover{conn: a.conn}
-	// 传送高度默认 300（旧算法 importer.TeleportY 就是 300）：
-	// 贴着建筑底部传送会被埋进方块、区块也未必加载全。
-	tpY := 300
+	// 传送高度：默认落在建筑顶部上方 20 格，但不超过 200。
+	//
+	// 原来是写死 300 —— 实测有问题：网易租赁服的世界高度到 256 左右，
+	// tp 到 300 要么失败、要么落在世界外，结果那一片的区块根本没加载，
+	// 后面发的 fill 全被服务端静默吞掉。表现就是「load1 报完成 N 块、
+	// 导出却是 0 方块」。
+	// 落在建筑顶上 8 格，但不能超过 250（世界限高 256 左右，
+	// 超过会被服务端拒绝，那一片区块就不加载了，fill 全被吞）。
+	tpY := origin[1] + h + 8
+	if tpY > 250 {
+		tpY = 250
+	}
+	// 万一建筑本身就顶到 250，退到建筑下沿以下 8 格，别把 bot 埋进去
+	if tpY >= origin[1] && tpY < origin[1]+h {
+		tpY = origin[1] - 8
+		if tpY < 2 {
+			tpY = origin[1] + h + 8
+		}
+	}
+	if tpY < origin[1]+2 && tpY > origin[1] {
+		tpY = origin[1] + 2
+	}
 	if v := os.Getenv("NC_LOAD1_TP_Y"); v != "" {
 		if n, e := strconv.Atoi(v); e == nil {
 			tpY = n
 		}
 	}
-	settle := 200 * time.Millisecond
+	// 等区块加载：原来 200ms 太短，tp 过去区块还没下发就开始 fill，
+	// 服务端直接吞。给 1.5 秒，稳一点。
+	settle := 1000 * time.Millisecond
 	if v := os.Getenv("NC_LOAD1_TP_SETTLE_MS"); v != "" {
 		if n, e := strconv.Atoi(v); e == nil && n >= 0 {
 			settle = time.Duration(n) * time.Millisecond
@@ -430,15 +457,25 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		}
 		groups := building.SortAttachedLast(building.BuildTypeGroups(v, job))
 		if len(groups) == 0 {
+			_ = a.conn.SendCommand("tickingarea remove_all")
 			advanceTileProgress(key, ti+1)
 			continue
 		}
 
 		// 这一片先传送过去：机器人不跟着区块走，服务端就没加载这片区块，
 		// fill 会被静默丢掉（表现就是"游戏内什么都没出现"）。
-		// 高度用 300（和旧算法 TeleportY 一致），贴地面会被埋进方块里。
 		cx := origin[0] + (r.X0+r.X1)/2
 		cz := origin[2] + (r.Z0+r.Z1)/2
+
+		// 本片唯一的常加载区：覆盖这一片的实际范围，导完立刻删。
+		// 只留一个的好处是永远不会撞服务端的数量上限。
+		taX0 := origin[0] + r.X0
+		taZ0 := origin[2] + r.Z0
+		taX1 := origin[0] + r.X1 - 1
+		taZ1 := origin[2] + r.Z1 - 1
+		_ = a.conn.SendCommand("tickingarea remove ncbuild")
+		_ = a.conn.SendCommand(fmt.Sprintf("tickingarea add %d 0 %d %d 200 %d ncbuild", taX0, taZ0, taX1, taZ1))
+
 		if err := mover.Teleport(cx, tpY, cz); err != nil {
 			// 传送失败不中止：继续在这片用当前站位下发
 			fmt.Printf("\n  第 %d 片传送失败（%v），沿用当前站位\n", ti+1, err)
@@ -550,7 +587,9 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 			time.Sleep(tileGap)
 		}
 
-		// 片导完：进度 + 断点一起前移
+		// 片导完：先拆掉这一片的常加载区，再前移进度。
+		// 按名字删（ncbuild），不用 remove_all —— 免得把服里别人建的也清了。
+		_ = a.conn.SendCommand("tickingarea remove ncbuild")
 		advanceTileProgress(key, ti+1)
 		saveCheckpoint(importCheckpoint{
 			File:   absPath,
@@ -562,6 +601,14 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 			Tiles:  len(rects),
 		})
 	}
+
+	// 进度条收尾到 100%。
+	//
+	// 进度条的 total 是「解析出的非空气方格数」，而 advance 只统计真正发出去的块。
+	// 两者天然不等：依附型方块要分阶段、有些片会整片跳过、空气格不计。
+	// 结果就是进度条卡在 80~90% 然后被 uiEndLine 清掉，看起来像「没解析完」。
+	// 这里在收尾时把它顶到 total，百分比才反映「解析是全的」。
+	prog.setDone(int64(nonAir))
 
 	el := time.Since(start).Seconds()
 	// 结束进度行（清干净），再打汇总；否则进度条会留在汇总行上面

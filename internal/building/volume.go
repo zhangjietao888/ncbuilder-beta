@@ -89,6 +89,11 @@ func (v *Volume) NameAt(x, y, z int) string {
 
 // Blocks 统计整个体积的非空气方块数
 func (v *Volume) Blocks() int64 {
+	// 统计模式（OpenStat）不建 Index，只有 StatBlocks 有值。
+	// 这里优先用它，否则调用方永远拿到 0。
+	if len(v.Index) == 0 {
+		return int64(v.StatBlocks)
+	}
 	var n int64
 	for _, p := range v.Index {
 		if p > 0 {
@@ -113,6 +118,18 @@ func Open(path string) (*Volume, error) {
 		switch string(raw[:3]) {
 		case "BD@", "BDZ":
 			return OpenBDX(raw)
+		}
+	}
+	// 裸 gzip 的 BDX：解压后看是不是 BDX\0
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		if zr, err := gzip.NewReader(bytes.NewReader(raw)); err == nil {
+			if head := make([]byte, 4); true {
+				if _, rerr := io.ReadFull(zr, head); rerr == nil && string(head) == "BDX\x00" {
+					zr.Close()
+					return OpenBDX(raw)
+				}
+			}
+			zr.Close()
 		}
 	}
 
@@ -294,7 +311,10 @@ func openSponge(m map[string]any) (*Volume, error) {
 			v.Palette = append(v.Palette, "")
 			continue
 		}
-		v.Palette = append(v.Palette, n)
+		// Sponge 的调色板 key 是 Java 版写法（minecraft:grass[snowy=false]），
+		// 名字和状态都要转到 Bedrock 1.21 认可的形式。
+		// 转换后为空表示这个方块在目标版本里已经没了，当空气处理。
+		v.Palette = append(v.Palette, modernizeBlock(n, ""))
 	}
 
 	total := w * h * l

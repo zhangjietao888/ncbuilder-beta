@@ -72,7 +72,7 @@ var legacyTable = map[string]string{
 	"42:0":   "minecraft:iron_block",
 	"43:0":   "minecraft:smooth_stone",
 	"44:0":   "minecraft:smooth_stone_slab",
-	"45:0":   "minecraft:bricks",
+	"45:0":   "minecraft:brick_block",
 	"46:0":   "minecraft:tnt",
 	"47:0":   "minecraft:bookshelf",
 	"48:0":   "minecraft:mossy_cobblestone",
@@ -84,10 +84,10 @@ var legacyTable = map[string]string{
 	"58:0":   "minecraft:crafting_table",
 	"61:0":   "minecraft:furnace",
 	"65:0":   "minecraft:ladder",
-	"67:0":   "minecraft:cobblestone_stairs",
+	"67:0":   "minecraft:stone_stairs",
 	"73:0":   "minecraft:redstone_ore",
 	"79:0":   "minecraft:ice",
-	"80:0":   "minecraft:snow_block",
+	"80:0":   "minecraft:snow",
 	"82:0":   "minecraft:clay",
 	"87:0":   "minecraft:netherrack",
 	"88:0":   "minecraft:soul_sand",
@@ -104,7 +104,7 @@ var legacyTable = map[string]string{
 	"159:0":  "minecraft:white_terracotta",
 	"168:0":  "minecraft:prismarine",
 	"169:0":  "minecraft:sea_lantern",
-	"172:0":  "minecraft:terracotta",
+	"172:0":  "minecraft:hardened_clay",
 	"179:0":  "minecraft:red_sandstone",
 	"251:0":  "minecraft:white_concrete",
 	"251:14": "minecraft:red_concrete",
@@ -125,7 +125,7 @@ var legacyTable = map[string]string{
 	"6:3":    "minecraft:jungle_sapling",
 	"6:4":    "minecraft:acacia_sapling",
 	"6:5":    "minecraft:dark_oak_sapling",
-	"30:0":   "minecraft:cobweb",
+	"30:0":   "minecraft:web",
 	"37:0":   "minecraft:dandelion",
 	"38:0":   "minecraft:poppy",
 	"38:1":   "minecraft:blue_orchid",
@@ -139,9 +139,9 @@ var legacyTable = map[string]string{
 	"39:0":   "minecraft:brown_mushroom",
 	"40:0":   "minecraft:red_mushroom",
 	"81:0":   "minecraft:cactus",
-	"83:0":   "minecraft:sugar_cane",
+	"83:0":   "minecraft:reeds",
 	"86:0":   "minecraft:carved_pumpkin",
-	"91:0":   "minecraft:jack_o_lantern",
+	"91:0":   "minecraft:lit_pumpkin",
 	"103:0":  "minecraft:melon_block",
 	"104:0":  "minecraft:pumpkin_stem",
 	"105:0":  "minecraft:melon_stem",
@@ -152,7 +152,7 @@ var legacyTable = map[string]string{
 	"142:0":  "minecraft:potatoes",
 	"144:0":  "minecraft:skeleton_skull",
 	"145:0":  "minecraft:anvil",
-	"165:0":  "minecraft:slime_block",
+	"165:0":  "minecraft:slime",
 	"167:0":  "minecraft:iron_trapdoor",
 	"170:0":  "minecraft:hay_block",
 	"171:0":  "minecraft:white_carpet",
@@ -213,6 +213,10 @@ func LegacyName(id, data int) string {
 	if n, ok := legacyTable[key]; ok {
 		return n
 	}
+	// 手写表没命中，走规则表（颜色/楼梯/台阶/原木/告示牌那一批）
+	if n := autoLegacyName(id, data); n != "" {
+		return n
+	}
 	// data 不重要时退回 data=0（例如 stone 的各种 data 都算 stone 的情况很少，
 	// 但总比直接报错强）
 	if n, ok := legacyTable[fmt.Sprintf("%d:0", id)]; ok {
@@ -224,4 +228,12 @@ func LegacyName(id, data int) string {
 // IsLegacyPlaceholder 判断名字是不是未映射的占位符
 func IsLegacyPlaceholder(name string) bool {
 	return len(name) > 7 && name[:7] == "legacy:"
+}
+
+// LegacyStates 由 (id, data) 生成 Bedrock 状态。
+//
+// 名字只解决「是什么方块」，朝向/开关这些还得靠状态。
+// 名字已经把信息区分掉的（羊毛的颜色、石头的变体）返回 nil。
+func LegacyStates(id, data int) map[string]any {
+	return autoLegacyStates(id, data)
 }

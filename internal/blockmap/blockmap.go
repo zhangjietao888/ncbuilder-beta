@@ -81,6 +81,8 @@ func NEMCRuntimeID(name string) (uint32, bool) {
 		return 0, false
 	}
 	n := strings.TrimPrefix(strings.TrimSpace(name), "minecraft:")
+	// 调用方可能给的是 1.21.130 的新名字，表里存的是老名字，先倒回去
+	n = legacyName(n)
 	// 去掉状态串
 	if i := strings.Index(n, " "); i >= 0 {
 		n = n[:i]
@@ -101,6 +103,85 @@ func NEMCRuntimeID(name string) (uint32, bool) {
 		return nemc, true
 	}
 	return nemc, true
+}
+
+// NameByNEMCRuntimeID 由 NEMC 运行时 ID 反查方块名。
+//
+// BDX 的运行时池指令（UseRuntimeIDPool + PlaceRuntimeBlock）里存的就是
+// 这种 ID，要把它翻回方块名才能发 setblock。
+func NameByNEMCRuntimeID(id uint32) (string, bool) {
+	load()
+	if loadErr != nil || mapping == nil {
+		return "", false
+	}
+	if int(id) >= len(mapping.NEMCToName) {
+		return "", false
+	}
+	n := mapping.NEMCToName[id]
+	if n == "" {
+		return "", false
+	}
+	if !strings.HasPrefix(n, "minecraft:") {
+		n = "minecraft:" + n
+	}
+	// 表里记的是 1.19 的叫法，服务器是 1.21.130，出表前换成新名字
+	return ModernName(n), true
+}
+
+// LegacyNameByNEMCRuntimeID 和 NameByNEMCRuntimeID 一样，但不做改名转换。
+// 用于对比「表里原本是什么」和「现在该叫什么」。
+func LegacyNameByNEMCRuntimeID(id uint32) (string, bool) {
+	load()
+	if loadErr != nil || mapping == nil {
+		return "", false
+	}
+	if int(id) >= len(mapping.NEMCToName) {
+		return "", false
+	}
+	n := mapping.NEMCToName[id]
+	if n == "" {
+		return "", false
+	}
+	if !strings.HasPrefix(n, "minecraft:") {
+		n = "minecraft:" + n
+	}
+	return n, true
+}
+
+// BlockByNEMCRuntimeID 由 NEMC 运行时 ID 拿到「方块名 + 完整状态」。
+//
+// 为什么需要：BDX 的 PlaceRuntimeBlock / placeBlockWithRuntimeId 只给一个
+// runtimeId，状态全编码在这个 ID 里。以前只反查出方块名，状态就丢了 ——
+// 结果是楼梯朝向、台阶上下、原木方向全是默认值。
+//
+// 链条是：NEMC runtimeId -> MC runtimeId -> RIDToMCBlock 里的 GeneralBlock，
+// 而 GeneralBlock 自带 Properties（完整的状态 map）。
+//
+// 返回的 map 是副本，调用方随便改。
+func BlockByNEMCRuntimeID(id uint32) (string, map[string]any, bool) {
+	load()
+	if loadErr != nil || mapping == nil {
+		return "", nil, false
+	}
+	if int(id) >= len(mapping.NEMCRidToMCRid) {
+		return "", nil, false
+	}
+	mc := mapping.NEMCRidToMCRid[id]
+	if int(mc) >= len(mapping.RIDToMCBlock) {
+		return "", nil, false
+	}
+	b := mapping.RIDToMCBlock[mc]
+	if b == nil || b.Name == "" {
+		return "", nil, false
+	}
+	props := make(map[string]any, len(b.Properties))
+	for k, v := range b.Properties {
+		props[k] = v
+	}
+	if !strings.HasPrefix(b.Name, "minecraft:") {
+		b.Name = "minecraft:" + b.Name
+	}
+	return b.Name, props, true
 }
 
 // Count 表里有多少个方块（调试用）

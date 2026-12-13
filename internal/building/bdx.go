@@ -16,6 +16,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"nc/internal/blockmap"
 	"os"
 	"strings"
 
@@ -82,7 +83,33 @@ func (r *bdxReader) skip(n int) error {
 
 // OpenBDX 解析 .bdx 内容
 func OpenBDX(raw []byte) (*Volume, error) {
+	return openBDXMode(raw, false)
+}
+
+// OpenBDXStat 只数方块和尺寸，不建 Index 索引。
+//
+// 大 BDX（几十万条指令）在 check 这类场景只需要「能不能解析、有多大」，
+// 建完整索引纯属浪费内存。
+func OpenBDXStat(raw []byte) (*Volume, error) {
+	return openBDXMode(raw, true)
+}
+
+func openBDXMode(raw []byte, statOnly bool) (*Volume, error) {
 	body := raw
+	// 有些工具导出的是裸 gzip（1f 8b 开头，没有 BDZ 头）。
+	// 这种文件按扩展名是 .bdx，实际内容就是 gzip 过的 BDX，先解开再说。
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("裸 gzip 解压失败: %w", err)
+		}
+		defer zr.Close()
+		out, err := io.ReadAll(zr)
+		if err != nil {
+			return nil, fmt.Errorf("读取裸 gzip 内容失败: %w", err)
+		}
+		raw = out
+	}
 	if len(raw) >= 3 {
 		switch string(raw[:3]) {
 		case "BD@":
@@ -104,6 +131,9 @@ func OpenBDX(raw []byte) (*Volume, error) {
 			}
 			body = out
 		}
+	}
+	if len(body) == 0 {
+		return nil, fmt.Errorf("文件是空的（0 字节）")
 	}
 	if len(body) < 4 || string(body[:4]) != "BDX\x00" {
 		return nil, fmt.Errorf("不是 BDX 内容（缺少 BDX\\0 头）")
@@ -139,6 +169,7 @@ func OpenBDX(raw []byte) (*Volume, error) {
 	var (
 		blocks           []placed
 		bx, by, bz       int
+		missRT           int
 		minX, minY, minZ = 1 << 30, 1 << 30, 1 << 30
 		maxX, maxY, maxZ = -(1 << 30), -(1 << 30), -(1 << 30)
 	)
@@ -147,6 +178,12 @@ func OpenBDX(raw []byte) (*Volume, error) {
 	track := os.Getenv("NC_BDX_TRACK")
 	tracked := 0
 	place := func(name string) {
+		// 空空气不记：air 在 BDX 里是显式指令（用来清空），
+		// 但我们导入是从零开始铺，不需要把空气当成方块下发，
+		// 记进来只会让调色板变脏、命令数变多。
+		if name == "" || name == "minecraft:air" || name == "air" {
+			return
+		}
 		if track != "" && tracked < 12 && strings.Contains(name, track) {
 			fmt.Fprintf(os.Stderr, "[track] %s\n", name)
 			tracked++
@@ -249,7 +286,7 @@ func OpenBDX(raw []byte) (*Volume, error) {
 		}, nil
 	}
 
-	// 跳过命令方块数据（mode + 3 字符串 + int + 5 bool）
+	// 跳过命令方块数据（mode + 3 字符串 + int + 4 bool）
 	skipCommandBlock := func() error {
 		if err := r.skip(4); err != nil {
 			return err
@@ -336,13 +373,14 @@ func OpenBDX(raw []byte) (*Volume, error) {
 			// 拉杆/活板门/楼梯这类方块全靠它决定朝向
 			name5 := ""
 			if int(pid) < len(pool) {
-				name5 = normalizeBlockName(pool[pid])
+				raw5 := ""
 				if int(sid) < len(pool) {
-					if st := stateToBedrock(pool[sid]); st != "" {
-						name5 += st
-					}
+					raw5 = pool[sid]
 				}
-				place(name5)
+				name5 = modernizeBlock(pool[pid], raw5)
+				if name5 != "" {
+					place(name5)
+				}
 			}
 		case 6: // AddInt16ZValue0
 			v, err := r.u16()
@@ -385,11 +423,10 @@ func OpenBDX(raw []byte) (*Volume, error) {
 				return nil, err
 			}
 			if int(pid) < len(pool) {
-				n := normalizeBlockName(pool[pid])
-				if s := stateToBedrock(st); s != "" {
-					n = n + s
+				n := modernizeBlock(pool[pid], st)
+				if n != "" {
+					place(n)
 				}
-				place(n)
 			}
 		case 14:
 			bx++
@@ -490,14 +527,78 @@ func OpenBDX(raw []byte) (*Volume, error) {
 				return nil, err
 			}
 			bz += int(int8(v))
-		case 31: // UseRuntimeIDPool
-			return nil, fmt.Errorf("BDX 使用了运行时 ID 池（poolId 由 u8 指定），暂不支持；请用不含该指令的导出")
-		case 32: // PlaceRuntimeBlock
-			return nil, fmt.Errorf("BDX 使用了运行时 ID 方块（PlaceRuntimeBlock），暂不支持")
-		case 33: // placeBlockWithRuntimeId
-			return nil, fmt.Errorf("BDX 使用了运行时 ID 方块（placeBlockWithRuntimeId），暂不支持")
+		case 31: // UseRuntimeIDPool(poolId)
+			pid, err := r.u8()
+			if err != nil {
+				return nil, err
+			}
+			// 只认 117。
+			//
+			// 试过让 118 共用 117 的表，实测不行：
+			// 同一个 47x31x32 的 BDX，自检报「缺失 5921、不同 1663」——
+			// 意思是大部分方块没放上、放上的也和预期不一样。
+			// 而 poolId=117 的文件（338286 块）一次过，没有这类问题。
+			//
+			// 与其把方块导错，不如明确拒绝。真要试可以设
+			// NC_BDX_POOL_FALLBACK=1 强制当成 117 处理。
+			if pid != 117 {
+				if os.Getenv("NC_BDX_POOL_FALLBACK") == "" {
+					return nil, fmt.Errorf("BDX 运行时池 poolId=%d，本程序只带 117 的映射表"+
+						"（118 的 ID 编号不同，硬套会导错方块；确要试可设 NC_BDX_POOL_FALLBACK=1）", pid)
+				}
+			}
+		case 32: // PlaceRuntimeBlock(runtimeId u16)
+			rid, err := r.u16()
+			if err != nil {
+				return nil, err
+			}
+			// 用 BlockByNEMCRuntimeID 而不是只查名字：
+			// runtimeId 把状态也编码进去了，只取名字会把朝向全丢掉
+			if nm, props, ok := blockmap.BlockByNEMCRuntimeID(uint32(rid)); ok {
+				if s := modernizeRuntimeBlock(nm, props); s != "" {
+					place(s)
+				}
+			} else {
+				missRT++
+			}
+		case 33: // placeBlockWithRuntimeId(u32)
+			rid, err := r.u32()
+			if err != nil {
+				return nil, err
+			}
+			if nm, props, ok := blockmap.BlockByNEMCRuntimeID(rid); ok {
+				if s := modernizeRuntimeBlock(nm, props); s != "" {
+					place(s)
+				}
+			} else {
+				missRT++
+			}
 		case 34, 35: // 运行时 ID + 命令方块数据
-			return nil, fmt.Errorf("BDX 使用了运行时 ID 方块（命令方块变体），暂不支持")
+			var rid uint32
+			var err error
+			if id == 34 {
+				var v uint16
+				v, err = r.u16()
+				rid = uint32(v)
+			} else {
+				rid, err = r.u32()
+			}
+			if err != nil {
+				return nil, err
+			}
+			nm, ok := blockmap.NameByNEMCRuntimeID(rid)
+			if ok {
+				place(normalizeBlockName(nm))
+			} else {
+				missRT++
+			}
+			cb, err := readCommandBlockData()
+			if err != nil {
+				return nil, err
+			}
+			nbts = append(nbts, pendingNBT{
+				x: bx, y: by, z: bz, name: normalizeBlockName(nm), cb: cb, kind: "command_block",
+			})
 		case 36: // PlaceCommandBlockWithCommandBlockData(data, ...)
 			stats["36 PlaceCommandBlockWithCommandBlockData"]++
 			if _, err := r.u16(); err != nil {
@@ -508,7 +609,55 @@ func OpenBDX(raw []byte) (*Volume, error) {
 				return nil, err
 			}
 		case 37, 38: // 运行时 ID + 箱子数据
-			return nil, fmt.Errorf("BDX 使用了运行时 ID 方块（箱子变体），暂不支持")
+			var rid uint32
+			var err error
+			if id == 37 {
+				var v uint16
+				v, err = r.u16()
+				rid = uint32(v)
+			} else {
+				rid, err = r.u32()
+			}
+			if err != nil {
+				return nil, err
+			}
+			nm, ok := blockmap.NameByNEMCRuntimeID(rid)
+			if ok {
+				place(normalizeBlockName(nm))
+			} else {
+				missRT++
+			}
+			nslot, err := r.u8()
+			if err != nil {
+				return nil, err
+			}
+			var items []ChestItem
+			for i := 0; i < int(nslot); i++ {
+				itemName, err := r.cstr()
+				if err != nil {
+					return nil, err
+				}
+				cnt, err := r.u8()
+				if err != nil {
+					return nil, err
+				}
+				dv, err := r.u16()
+				if err != nil {
+					return nil, err
+				}
+				slot, err := r.u8()
+				if err != nil {
+					return nil, err
+				}
+				if itemName != "" {
+					items = append(items, ChestItem{Name: itemName, Count: int(cnt), Data: int(dv), Slot: int(slot)})
+				}
+			}
+			if ok && len(items) > 0 {
+				nbts = append(nbts, pendingNBT{
+					x: bx, y: by, z: bz, name: normalizeBlockName(nm), kind: "container", items: items,
+				})
+			}
 		case 39: // AssignDebugData
 			n, err := r.u32()
 			if err != nil {
@@ -530,27 +679,45 @@ func OpenBDX(raw []byte) (*Volume, error) {
 				name40 = normalizeBlockName(pool[pid])
 				place(name40)
 			}
-			// ChestData: itemName(cstr) + count(u8) + data(u16) + slot(u8)
-			itemName, err := r.cstr()
+			// 40 号的结构和 37/38 一样，物品是个数组：
+			//   slotCount(u8) + ChestData × slotCount
+			// 每项 ChestData: itemName(cstr) + count(u8) + data(u16) + slotId(u8)
+			//
+			// 以前这里直接读了一个 ChestData，没有 slotCount。
+			// 结果每遇到一条 40 号就少读 1 字节，攒下去整份文件错位，
+			// 表现是「BDX 未知指令 0x00」——沙城副本一.bdx 就是这么挂的
+			// （3.5 MB、几千条 40 号，读到 0x2bd05 才对不上）。
+			slotCount, err := r.u8()
 			if err != nil {
 				return nil, err
 			}
-			cnt, err := r.u8()
-			if err != nil {
-				return nil, err
+			var items []ChestItem
+			for i := 0; i < int(slotCount); i++ {
+				itemName, err := r.cstr()
+				if err != nil {
+					return nil, err
+				}
+				cnt, err := r.u8()
+				if err != nil {
+					return nil, err
+				}
+				dataVal, err := r.u16()
+				if err != nil {
+					return nil, err
+				}
+				slot, err := r.u8()
+				if err != nil {
+					return nil, err
+				}
+				if itemName != "" {
+					items = append(items, ChestItem{
+						Name: itemName, Count: int(cnt), Data: int(dataVal), Slot: int(slot),
+					})
+				}
 			}
-			dataVal, err := r.u16()
-			if err != nil {
-				return nil, err
-			}
-			slot, err := r.u8()
-			if err != nil {
-				return nil, err
-			}
-			if name40 != "" {
+			if name40 != "" && len(items) > 0 {
 				nbts = append(nbts, pendingNBT{
-					x: bx, y: by, z: bz, name: name40, kind: "container",
-					items: []ChestItem{{Name: itemName, Count: int(cnt), Data: int(dataVal), Slot: int(slot)}},
+					x: bx, y: by, z: bz, name: name40, kind: "container", items: items,
 				})
 			}
 		case 41: // PlaceBlockWithNBTData
@@ -579,11 +746,10 @@ func OpenBDX(raw []byte) (*Volume, error) {
 			}
 			var nbtName string
 			if int(pid) < len(pool) {
-				nbtName = normalizeBlockName(pool[pid])
-				if statesStr != "" {
-					nbtName += statesStr
+				nbtName = modernizeBlock(pool[pid], pool[st1])
+				if nbtName != "" {
+					place(nbtName)
 				}
-				place(nbtName)
 			}
 			if trace {
 				hi := cmdStart + 32
@@ -617,8 +783,11 @@ func OpenBDX(raw []byte) (*Volume, error) {
 	}
 done:
 
-	if len(blocks) == 0 {
-		return nil, fmt.Errorf("BDX 里没有任何方块")
+	if len(blocks) == 0 && !statOnly {
+		return nil, fmt.Errorf("BDX 里没有任何放置指令（文件有效，但没往世界里放方块）")
+	}
+	if len(blocks) == 0 && statOnly {
+		return nil, fmt.Errorf("文件是空的（没有任何放置指令）")
 	}
 
 	w := maxX - minX + 1
@@ -632,8 +801,22 @@ done:
 		Width: w, Height: h, Length: l,
 		Format:  "BDX (BDump v3/v4)",
 		Palette: []string{""},
-		Index:   make([]int32, w*h*l),
 	}
+	if statOnly {
+		// 只统计：数一下去重后的方块种类和总方块数，不分配 Index
+		seen := make(map[string]struct{})
+		for _, b := range blocks {
+			seen[b.name] = struct{}{}
+		}
+		v.StatBlocks = len(blocks)
+		v.StatTotal = w * h * l
+		for name := range seen {
+			v.Palette = append(v.Palette, name)
+		}
+		return v, nil
+	}
+
+	v.Index = make([]int32, w*h*l)
 	idx := map[string]int32{"": 0}
 	for _, b := range blocks {
 		i, ok := idx[b.name]

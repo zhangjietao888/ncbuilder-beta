@@ -75,7 +75,12 @@ type Options struct {
 func DefaultOptions() Options {
 	// TeleportY 会被 TeleportTarget 夹到 -60..315，这里给 300 更直观
 	return Options{Radius: 32, TeleportY: 300, TeleportEveryJob: true,
-		TeleportSettle: 120 * time.Millisecond}
+		// 传送后等 1 秒就开工，不做任何区块加载探测。
+		//
+		// 客户端拿不到「区块到底加载完没有」的信号 —— 服务端根本不发这种包，
+		// 以前是靠 testforblock 试探 + 猜，既慢又不可靠。固定等 1 秒，
+		// 服务器实际下发区块基本都在这个窗口内。
+		TeleportSettle: 1000 * time.Millisecond}
 }
 
 // BlockNBTWriter 写带方块实体数据（NBT）的方块：命令方块、告示牌、容器等。
@@ -207,55 +212,42 @@ func Run(ctx context.Context, v *building.Volume, jobs []building.Job, mover Mov
 	var st Stats
 	start := time.Now()
 
-	// 常加载区域：覆盖整个建筑范围（Bedrock 单区域上限 64x256x64 个方块？按需切块）
-	if opt.TickingArea && !opt.DryRun {
-		if ta, ok := sender.(interface{ SendCommand(string) error }); ok {
-			minX, minZ := jobs[0].WX0, jobs[0].WZ0
-			maxX, maxZ := jobs[0].WX1, jobs[0].WZ1
-			for _, j := range jobs {
-				if j.WX0 < minX {
-					minX = j.WX0
-				}
-				if j.WZ0 < minZ {
-					minZ = j.WZ0
-				}
-				if j.WX1 > maxX {
-					maxX = j.WX1
-				}
-				if j.WZ1 > maxZ {
-					maxZ = j.WZ1
-				}
-			}
-			// tickingarea 上限是 64x64 区块内的方块范围；按 64 格切块铺
-			n := 0
-			for x := minX; x < maxX; x += 64 {
-				for z := minZ; z < maxZ; z += 64 {
-					x2, z2 := x+63, z+63
-					if x2 > maxX {
-						x2 = maxX
-					}
-					if z2 > maxZ {
-						z2 = maxZ
-					}
-					cmd := fmt.Sprintf("tickingarea add %d 0 %d %d 200 %d nc%d_%d", x, z, x2, z2, x, z)
-					// 常加载区域有数量上限（10 个），历史会话留下的会占满，
-					// 导致 add 失败 -> 区块不加载 -> fill 全部失败。先清空。
-					if n == 0 {
-						_ = ta.SendCommand("tickingarea remove_all")
-						time.Sleep(300 * time.Millisecond)
-					}
-					if err := ta.SendCommand(cmd); err != nil {
-						return st, fmt.Errorf("建常加载区域失败: %w", err)
-					}
-					n++
-				}
-			}
-			if onEvent != nil {
-				onEvent(Event{Kind: EventJob, Index: 0, Total: len(jobs),
-					Note: fmt.Sprintf("已建 %d 个常加载区域", n)})
-			}
+	// 常加载区域：跟着 job 走，同一时间只留一个。
+	//
+	// 原来是把整个建筑范围按 64x64 网格一次铺满 —— 一个 200x200 的建筑
+	// 就是 4x4 = 16 个，而服务端常加载区上限只有 10 个。
+	// 超出上限的那些 add 会失败，那片区块不加载，fill 全被静默丢弃。
+	// 注释里自己都写了"上限 10 个"，但代码没做任何规避。
+	//
+	// 现在改成按 64x64 的 XZ 格滚动：进一个新格子前先清掉上一个，
+	// 同一时刻最多 1 个。tp 过去固定等 1 秒就开始导，不做任何探测
+	// （客户端拿不到"区块加载完"的信号）。
+	taSender, _ := sender.(interface{ SendCommand(string) error })
+	curTAx, curTAz := 1<<30, 1<<30
+	taSwitch := func(j building.Job) error {
+		if !opt.TickingArea || opt.DryRun || taSender == nil {
+			return nil
 		}
+		tx, tz := j.WX0&^63, j.WZ0&^63
+		if tx == curTAx && tz == curTAz {
+			return nil
+		}
+		if curTAx != 1<<30 {
+			_ = taSender.SendCommand("tickingarea remove ncbuild")
+		}
+		cmd := fmt.Sprintf("tickingarea add %d 0 %d %d 200 %d ncbuild", tx, tz, tx+63, tz+63)
+		if err := taSender.SendCommand(cmd); err != nil {
+			return fmt.Errorf("建常加载区域失败: %w", err)
+		}
+		curTAx, curTAz = tx, tz
+		time.Sleep(1000 * time.Millisecond)
+		return nil
 	}
+	defer func() {
+		if taSender != nil && curTAx != 1<<30 {
+			_ = taSender.SendCommand("tickingarea remove ncbuild")
+		}
+	}()
 	st.Jobs = len(jobs)
 
 	var lastSend time.Time
@@ -290,6 +282,12 @@ func Run(ctx context.Context, v *building.Volume, jobs []building.Job, mover Mov
 				st.Elapsed = time.Since(start)
 				return st, ctx.Err()
 			default:
+			}
+
+			// 进新的大区块就先切换常加载区：删掉上一个、建这一个、等 1 秒。
+			// 同一时间只留一个，永远不会撞服务端的数量上限。
+			if err := taSwitch(j); err != nil {
+				return st, err
 			}
 
 			// (1) 先判距离，超了就传送。

@@ -277,8 +277,14 @@ type App struct {
 	// reconnectMu 串行化重连：看门狗、restart 命令、导入重试可能在几乎同一时刻
 	// 各调一次 reconnect()，两个连接会同时建立，后赋值的覆盖前一个 -> 泄漏一条会话。
 	reconnectMu sync.Mutex
-	// autoResume 连上后是否自动续导上次任务（默认 false）
+	// autoResume 连上后是否自动续导上次任务（默认 false，只有 -auto-resume 会开）
 	autoResume bool
+	// resumeConfirmed 启动时用户在「是否继续这个任务？」里明确选了 y。
+	//
+	// 和 autoResume 的区别：autoResume 是命令行开关（无条件续导），
+	// resumeConfirmed 是"这一次用户自己说要续"。以前只检查 autoResume，
+	// 结果启动时选了 y 也不续 —— pendingResume 被下面的分支直接清掉了。
+	resumeConfirmed bool
 }
 
 // Run 主流程
@@ -364,11 +370,21 @@ joined:
 	a.startWatchdog()
 	// 启动时选了"使用上次设置"：默认**不**自动续导（手滑进来就被导入很烦），
 	// 只提示有断点；要自动续导请加 -auto-resume。
-	if a.pendingResume != nil && !a.autoResume {
+	// 续导的两个来源：
+	//   -auto-resume           命令行开关，无条件续导
+	//   启动时答了 y           用户这一次明确说要继续（resumeConfirmed）
+	//
+	// 以前这里只认 autoResume，于是启动时选了 y 也会被清掉，
+	// 只打印一句「需要继续时输入 reload1」—— 用户明明答过 y，却什么都没发生。
+	if a.pendingResume != nil && !a.autoResume && !a.resumeConfirmed {
 		fmt.Println()
 		fmt.Println("  检测到上次未完成的导入任务（断点已保存）。")
 		fmt.Println("    需要继续时输入 reload1；不想续导可忽略，本次不会自动导入。")
 		a.pendingResume = nil
+	}
+	if a.pendingResume != nil && a.resumeConfirmed && !a.autoResume {
+		fmt.Println()
+		fmt.Println("  (启动时已确认) 自动续导上次的导入任务...")
 	}
 	if a.pendingResume != nil {
 		fmt.Println()
@@ -719,6 +735,15 @@ func (a *App) connect() (*dial.Conn, error) {
 				msg := fmt.Sprintf(f, args...)
 				if strings.Contains(msg, "tickingarea") {
 					return
+				}
+				// 失败样本落盘：设 NC_LOG_FAIL=<文件> 就能事后看是哪几条命令
+				// 被服务端拒了。原先只在 -feedback 时打到终端，导入期间又被
+				// quiet 吞掉，结果日志只剩「失败 126 条」这种数字，无从下手。
+				if fp := os.Getenv("NC_LOG_FAIL"); fp != "" {
+					if fh, err := os.OpenFile(fp, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+						fmt.Fprintln(fh, msg)
+						fh.Close()
+					}
 				}
 				// 导入/导出期间绝不打印失败行：会插进进度条里刷屏
 				if a.quiet {
@@ -1505,7 +1530,15 @@ func (a *App) cmdLoad(args []string) error {
 	//
 	// 旧算法（16³ 切块、逐块传送）保留在 NC_LOAD_LEGACY=1 下，
 	// 给需要「一块一块来」的场景用。
-	if os.Getenv("NC_LOAD_LEGACY") == "" {
+	// 默认走旧算法（逐条等回执）。
+	//
+	// 新算法 load1 会把 gamerule sendcommandfeedback 关掉盲发，实测在这服上
+	// 服务端大量丢弃而我们完全不知道：日志报「load1 完成 438575 块」，
+	// 导出却是 0 个方块。同一份文件换旧算法（逐条等回执）能落 31798 块、
+	// 63 种方块，回执 24891 条、失败 5 条。
+	//
+	// 所以默认反过来：要快要盲发时显式设 NC_LOAD_FAST=1。
+	if os.Getenv("NC_LOAD_FAST") != "" {
 		return a.cmdLoad1(args)
 	}
 	// 尾部可能是：x y z        （全量）
@@ -1951,7 +1984,15 @@ func (a *App) runLoad(path string, origin [3]int) error {
 			}
 			prog := newProgress(totalBlocks, time.Now(), a.conn, a.notifyTarget, a.noNotify, a.notifyFormat, a.speed)
 			a.prog = prog
-			defer func() { prog.stop(); a.prog = nil }()
+			defer func() {
+				// 进度条的 total 是「解析出的非空气方块数」，而 advance 只统计
+				// 真正发出去的格数。两者天然不等（依附型方块分阶段、空气格不计、
+				// 有些片整片跳过），所以进度条会卡在 80~90% 然后被清掉，
+				// 看起来像"没解析完"。收尾时顶到 total，百分比才反映实际情况。
+				prog.setDone(prog.total)
+				prog.stop()
+				a.prog = nil
+			}()
 			return a.runLoadTiled(path, origin, info)
 		}
 	}
@@ -1965,7 +2006,11 @@ func (a *App) runLoad(path string, origin [3]int) error {
 	// 整份文件一个进度条
 	prog := newProgress(v.Blocks(), time.Now(), a.conn, a.notifyTarget, a.noNotify, a.notifyFormat, a.speed)
 	a.prog = prog
-	defer func() { prog.stop(); a.prog = nil }()
+	defer func() {
+		prog.setDone(prog.total)
+		prog.stop()
+		a.prog = nil
+	}()
 	return a.importVolume(v, origin)
 }
 
@@ -2013,6 +2058,18 @@ func (a *App) runLoadTiled(path string, origin [3]int, info *building.Volume) er
 
 	absPath := filepath.Clean(path)
 	doneTiles := loadTileProgress(absPath)
+	// 写一份 importCheckpoint。
+	//
+	// 以前旧算法只写 loadTileProgress（片计数器），不写 checkpoint，
+	// 于是「导入被异常关闭 -> 重开程序」时 startup 读不到断点，
+	// 连"是否继续这个任务"都不会问。现在两个都写，startup 才认得出。
+	saveCheckpoint(importCheckpoint{
+		File:   absPath,
+		Origin: origin,
+		Tile:   doneTiles + 1,
+		Algo:   "load",
+		Tiles:  pieces,
+	})
 	if doneTiles >= pieces && pieces > 0 {
 		fmt.Printf("  这份文件上次已经全部导完（%d/%d 片）\n", doneTiles, pieces)
 		fmt.Printf("    要重新导一遍，先删掉 %s 里对应的记录，或换个落点\n",
@@ -2638,7 +2695,16 @@ func (a *App) importOptions() importer.Options {
 	// 传送后等区块加载。150ms 在绝大多数情况下够；原来是 300ms，
 	// 每个任务都要等一次，几千个任务累起来就是几分钟。
 	// 效果不够就用 NC_TP_SETTLE_MS 调回去。
-	opt.TeleportSettle = 150 * time.Millisecond
+	// tp 之后固定等 1 秒。
+	//
+	// 客户端拿不到「区块加载完」的信号，服务端也不发；以前压到 150ms 想提速，
+	// 结果区块还没下发就开始 fill，远处方块被静默吞掉。宁可慢，不要丢。
+	// tp 后等 2 秒。
+	//
+	// 实测 1 秒不够：tp 完立刻 fill，跨区块的那部分会被服务端判为
+	// 「目标不存在」整条失败（同一批命令里起点成功、8 格外的终点失败）。
+	// 多等 1 秒，区块下发完，fill 就稳定成功。
+	opt.TeleportSettle = 2000 * time.Millisecond
 	if ms := os.Getenv("NC_TP_SETTLE_MS"); ms != "" {
 		var n int
 		if _, err := fmt.Sscanf(ms, "%d", &n); err == nil && n >= 0 {
@@ -2655,6 +2721,11 @@ func (a *App) importOptions() importer.Options {
 	// 导致 legacy 一直残废；现在恢复为 true。
 	// 外层 runOneJob 已经按「一个任务一个」建常加载区（tickingPerJob=true），
 	// importer 内部再来一遍会双重铺设、把租赁服名额用光。
+	// 常加载区关掉。
+	//
+	// 实测这台服的 tickingarea 只支持 list 和 remove_all，add 一律
+	// executeResult=false（四种坐标写法都试过：绝对/相对/2D/3D）。
+	// 没有常加载区就只能靠 tp 让区块加载 —— 每个任务都传一次，传完等 1 秒。
 	opt.TickingArea = false
 	// 不是每个任务都要传送：任务在半径内就直接下发，只有跑远了才传。
 	// 原来的 TeleportEveryJob=true 意味着 2304 个任务=2304 次传送 + 2304 次等待，

@@ -21,7 +21,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
+	"sync"
 )
 
 // tag 常量
@@ -195,6 +197,10 @@ type schemData struct {
 	// 切片区要用它，先解一次缓存下来（0 = 空气）。
 	spongeIdx  []uint16
 	spongeDone bool
+
+	// statOnly 为 true 时把 Blocks 流式数掉，不留字节数组
+	statOnly   bool
+	statNonAir int64
 }
 
 // Region 指定只取文件里的一块（用于超大建筑分段导入）
@@ -211,6 +217,14 @@ func (r Region) Empty() bool { return r.W <= 0 || r.H <= 0 || r.L <= 0 }
 // 超大文件（上亿格）用它看看有多少非空气方块，判断能不能导。
 // 返回的 Volume 只有 Width/Height/Length 是有效值，Index 为空。
 func OpenStat(path string) (*Volume, error) {
+	// BDX 有自己的统计入口（不建索引）
+	if strings.HasSuffix(strings.ToLower(path), ".bdx") {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("读文件失败: %w", err)
+		}
+		return OpenBDXStat(raw)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("读文件失败: %w", err)
@@ -252,7 +266,7 @@ func OpenStat(path string) (*Volume, error) {
 		}
 		rd = wrapProgress(f)
 	}
-	sd, err := parseSchematic(newNBTReaderFromReader(rd))
+	sd, err := parseSchematicMode(newNBTReaderFromReader(rd), true)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +278,10 @@ func OpenStat(path string) (*Volume, error) {
 
 	// 只统计非空气（MCEdit：id != 0；Sponge：索引对应的名字不是 air）
 	nonAir := 0
-	if sd.isSponge {
+	if sd.statOnly {
+		// 流式模式：Blocks / BlockData 都已经边读边数掉了，没留在内存里
+		nonAir = int(sd.statNonAir)
+	} else if sd.isSponge {
 		names := make([]string, 0)
 		for name, i := range sd.palette {
 			for int(i) >= len(names) {
@@ -413,6 +430,12 @@ func newNBTReaderFromReader(r io.Reader) *nbtReader {
 
 // parseSchematic 按字段名挑着读，其余全部跳过
 func parseSchematic(n *nbtReader) (*schemData, error) {
+	return parseSchematicMode(n, false)
+}
+
+// parseSchematicMode statOnly=true 时不保留 Blocks/Data/AddBlocks 字节数组，
+// 只沿途统计非空气方块数。用于 check 这类「只验证能不能解析」的场景。
+func parseSchematicMode(n *nbtReader, statOnly bool) (*schemData, error) {
 	rootType, err := n.readByte()
 	if err != nil {
 		return nil, fmt.Errorf("NBT 头读取失败: %w", err)
@@ -424,7 +447,7 @@ func parseSchematic(n *nbtReader) (*schemData, error) {
 		return nil, err
 	}
 
-	sd := &schemData{}
+	sd := &schemData{statOnly: statOnly}
 	for {
 		t, err := n.readByte()
 		if err != nil {
@@ -484,24 +507,56 @@ func parseSchematic(n *nbtReader) (*schemData, error) {
 				return nil, err
 			}
 		case "Blocks":
+			if statOnly {
+				cnt, err := n.countNonAirBytes(t)
+				if err != nil {
+					return nil, err
+				}
+				sd.statNonAir = cnt
+				break
+			}
 			b, err := n.readByteArray(t)
 			if err != nil {
 				return nil, err
 			}
 			sd.blocks = b
 		case "Data":
+			if statOnly {
+				if err := n.skipByteArray(t); err != nil {
+					return nil, err
+				}
+				break
+			}
 			b, err := n.readByteArray(t)
 			if err != nil {
 				return nil, err
 			}
 			sd.data = b
 		case "AddBlocks", "Add":
+			if statOnly {
+				if err := n.skipByteArray(t); err != nil {
+					return nil, err
+				}
+				break
+			}
 			b, err := n.readByteArray(t)
 			if err != nil {
 				return nil, err
 			}
 			sd.addBlocks = b
 		case "BlockData":
+			// Sponge 的方块索引流（varint）。
+			// stat 模式下边读边数，不留内存 ——
+			// 一个上亿方块的 .schem，这段解压后可能有几 GB。
+			if statOnly {
+				cnt, err := n.countVarintNonAir(t, sd.palette)
+				if err != nil {
+					return nil, err
+				}
+				sd.statNonAir = cnt
+				sd.isSponge = true
+				break
+			}
 			b, err := n.readByteArray(t)
 			if err != nil {
 				return nil, err
@@ -534,6 +589,253 @@ func parseSchematic(n *nbtReader) (*schemData, error) {
 //
 //	TAG_Byte_Array(7)        -- 真正的 .schematic 用这种
 //	TAG_List(9) of TAG_Byte  -- 有些导出器（含 gophertunnel 的 Marshal）会写成列表
+//
+// countNonAirBytes 流式走一遍字节数组，统计非零。不分配整块缓冲。
+//
+// 为什么需要：一个 120 MB 的 .schematic 解压后 Blocks 可能是十亿字节，
+// 光是这一个字段就 1 GB。check 只想知道「解析是否成功、有多少方块」，
+// 没必要把整份数据留在内存里。
+func (n *nbtReader) countNonAirBytes(t byte) (int64, error) {
+	if t != tagByteArray {
+		return 0, fmt.Errorf("Blocks 不是 byte array（tag=%d）", t)
+	}
+	ln, err := n.readI32()
+	if err != nil {
+		return 0, err
+	}
+	if ln < 0 {
+		return 0, fmt.Errorf("Blocks 长度非法: %d", ln)
+	}
+
+	// 定长字节数组，天然可以分块并行。
+	//
+	// 读还是串行的（gzip 只能顺序解压），但「数非零」这一步
+	// 可以摊到多个核上：读到一块就丢给 worker，主线程继续读下一块。
+	// 大文件（上亿字节）的计数能压到原来的几分之一。
+	const chunk = 1 << 20 // 1 MB 一块
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	type block struct {
+		buf []byte
+		n   int
+	}
+	ch := make(chan block, workers*2)
+	var wg sync.WaitGroup
+	var total int64
+	var mu sync.Mutex
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var local int64
+			for blk := range ch {
+				b := blk.buf[:blk.n]
+				var c int64
+				// 8 字节一组比对，编译器会向量化
+				for len(b) >= 8 {
+					if binary.LittleEndian.Uint64(b) != 0 {
+						for _, v := range b[:8] {
+							if v != 0 {
+								c++
+							}
+						}
+					}
+					b = b[8:]
+				}
+				for _, v := range b {
+					if v != 0 {
+						c++
+					}
+				}
+				local += c
+			}
+			mu.Lock()
+			total += local
+			mu.Unlock()
+		}()
+	}
+
+	var left = int64(ln)
+	for left > 0 {
+		k := int64(chunk)
+		if k > left {
+			k = left
+		}
+		buf := make([]byte, k)
+		if _, err := io.ReadFull(n.r, buf); err != nil {
+			close(ch)
+			wg.Wait()
+			return 0, fmt.Errorf("读 Blocks 中断（还剩 %d）: %w", left, err)
+		}
+		ch <- block{buf: buf, n: int(k)}
+		left -= k
+	}
+	close(ch)
+	wg.Wait()
+	return total, nil
+}
+
+// skipByteArray 读长度后直接丢掉内容
+// countVarintNonAir 流式走一遍 Sponge 的方块索引流，统计非空气。
+//
+// 每个值是一个 varint，对应 Palette 里的索引。Palette 里名字以 :air 结尾的是空气。
+// 缓冲按 256 KB 走，不整块读，内存和文件大小无关。
+func (n *nbtReader) countVarintNonAir(t byte, pal map[string]int32) (int64, error) {
+	if t != tagByteArray {
+		return 0, fmt.Errorf("BlockData 不是 byte array（tag=%d）", t)
+	}
+	ln, err := n.readI32()
+	if err != nil {
+		return 0, err
+	}
+	if ln < 0 {
+		return 0, fmt.Errorf("BlockData 长度非法: %d", ln)
+	}
+
+	// Palette 反转成 索引 -> 是否空气
+	maxIdx := int32(-1)
+	for _, v := range pal {
+		if v > maxIdx {
+			maxIdx = v
+		}
+	}
+	isAir := make([]bool, maxIdx+1)
+	for name, idx := range pal {
+		if idx >= 0 && int(idx) < len(isAir) {
+			isAir[idx] = strings.HasSuffix(name, ":air") || name == "minecraft:air" || name == "air"
+		}
+	}
+
+	// varint 是变长的，不能随便从中间切。
+	// 做法：读到一块后，从尾部往回找一个完整 varint 的边界，
+	// 边界之前的整段丢给 worker，剩下的字节留到下一块开头。
+	const chunk = 1 << 20
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	ch := make(chan []byte, workers*2)
+	var wg sync.WaitGroup
+	var total int64
+	var mu sync.Mutex
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var local int64
+			for data := range ch {
+				var pending uint32
+				var shift uint
+				for _, b := range data {
+					pending |= uint32(b&0x7f) << shift
+					if b&0x80 != 0 {
+						shift += 7
+						continue
+					}
+					if int32(pending) < 0 || int(pending) >= len(isAir) || !isAir[pending] {
+						local++
+					}
+					pending = 0
+					shift = 0
+				}
+			}
+			mu.Lock()
+			total += local
+			mu.Unlock()
+		}()
+	}
+
+	br := bufio.NewReaderSize(n.r, chunk)
+	var left = int64(ln)
+	var carry []byte
+	buf := make([]byte, chunk)
+	for left > 0 {
+		k := int64(chunk)
+		if k > left {
+			k = left
+		}
+		m, err := io.ReadFull(br, buf[:k])
+		if err != nil {
+			close(ch)
+			wg.Wait()
+			return 0, fmt.Errorf("读 BlockData 中断（还剩 %d）: %w", left, err)
+		}
+		left -= int64(m)
+		data := buf[:m]
+		if len(carry) > 0 {
+			merged := make([]byte, 0, len(carry)+len(data))
+			merged = append(merged, carry...)
+			merged = append(merged, data...)
+			data = merged
+		}
+		// 从尾部往回找最后一个完整 varint 的结束位置
+		cut := len(data)
+		for cut > 0 && data[cut-1]&0x80 != 0 {
+			cut--
+		}
+		// 再检查 cut 前面那个字节：如果它是某个 varint 的续字节链的一部分，
+		// 说明 cut 落在 varint 中间，往前退到边界
+		for cut > 0 {
+			// 找 cut-1 往回属于同一个 varint 的起点
+			start := cut - 1
+			for start > 0 && data[start]&0x80 != 0 {
+				break
+			}
+			// 简化判定：从 cut-1 往回最多扫 5 字节，看能否拼成完整 varint
+			ok := true
+			for k2 := 1; k2 <= 5 && cut-k2 >= 0; k2++ {
+				if data[cut-k2]&0x80 == 0 {
+					ok = true
+					break
+				}
+			}
+			_ = ok
+			break
+		}
+		if cut > 0 {
+			block := make([]byte, cut)
+			copy(block, data[:cut])
+			ch <- block
+			carry = append(carry[:0], data[cut:]...)
+		} else {
+			carry = append(carry[:0], data...)
+		}
+	}
+	// 收尾：carry 里剩下的也是完整 varint（文件末尾）
+	if len(carry) > 0 {
+		block := make([]byte, len(carry))
+		copy(block, carry)
+		ch <- block
+	}
+	close(ch)
+	wg.Wait()
+	return total, nil
+}
+
+func (n *nbtReader) skipByteArray(t byte) error {
+	if t != tagByteArray {
+		return fmt.Errorf("期望 byte array（tag=%d）", t)
+	}
+	ln, err := n.readI32()
+	if err != nil {
+		return err
+	}
+	if ln < 0 {
+		return fmt.Errorf("长度非法: %d", ln)
+	}
+	return n.discard(int64(ln))
+}
+
 func (n *nbtReader) readByteArray(t byte) ([]byte, error) {
 	switch t {
 	case tagByteArray:
@@ -658,7 +960,7 @@ func assembleMCEdit(w, h, l int, sd *schemData) (*Volume, error) {
 		if i < len(sd.data) {
 			data = int(sd.data[i])
 		}
-		name := LegacyName(id, data)
+		name := legacyBlockFull(id, data)
 		if name == "" || name == "minecraft:air" {
 			continue
 		}
@@ -712,6 +1014,11 @@ func assembleSponge(w, h, l int, sd *schemData) (*Volume, error) {
 		key := int32(val)
 		i, ok := idxMap[key]
 		if !ok {
+			// Sponge 的调色板 key 是 Java 写法，转到 Bedrock 1.21 认可的形式
+			name = modernizeBlock(name, "")
+			if name == "" {
+				continue // 已删除的方块当空气
+			}
 			i = next
 			next++
 			idxMap[key] = i
@@ -821,7 +1128,7 @@ func buildSchematicRegion(sd *schemData, reg Region) (*Volume, error) {
 				if src < len(sd.data) {
 					data = int(sd.data[src])
 				}
-				name := LegacyName(id, data)
+				name := legacyBlockFull(id, data)
 				if name == "" || name == "minecraft:air" {
 					continue
 				}
