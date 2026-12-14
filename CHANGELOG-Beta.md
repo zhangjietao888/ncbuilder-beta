@@ -1,3 +1,447 @@
+# nc 1.0.6 beta6 更新报告
+
+版本号：`nc 1.0.6 beta6`
+发布日期：2026-12-14
+基线版本：`nc 1.0.5 beta5`
+适用环境：网易《我的世界》中国版租赁服，服务端版本 1.21.130
+
+---
+
+## 摘要
+
+这一版做两件事：把 NEMC 运行时方块表从 1.19 补到 1.21.130，以及修掉导入过程中的四个交互问题。
+
+方块表是这一版的主体。它决定了 `.bdx` 能认出哪些方块——旧表停在 1.19，1.20/1.21 新增的方块（`copper_bulb`、`crafter`、`trial_spawner` 等）一律解析失败，方块被跳过。补全后覆盖率从 54.6% 提到 99.3%。
+
+同时修掉了 BDX 导入时状态名不转换的问题：`dirt_type`、`stone_type`、`color` 这类在 1.20 被扁平化的状态，会被原样塞进 `setblock`，服务端判成非法方块直接丢弃。这个问题的表现是「彩色陶瓦全变白」「花岗岩变普通石头」，肉眼很难发现。
+
+四个交互问题：解析进度条停在 99%、进服期间输入被缓冲却不提示、导入时提示符被进度条覆盖、清理掉落物的失败被计入失败数。
+
+---
+
+## 1. 方块表补到 1.21.130
+
+### 1.1 现状
+
+`mapping.gob.brotli` 里存的是 `NEMC 运行时 ID → 方块名 + 状态` 的双向映射，原本来自 PhoenixBuilder 的 `blockmapping_nemc_2_5_15_mc_1_19`：
+
+```
+RIDToMCBlock      8289 条
+NEMCRidToMCRid    8230 条
+```
+
+1.21.130 实际有 **16913 个方块状态**，缺一半以上。
+
+### 1.2 做法
+
+新数据来自 pmmp 的 `canonical_block_states.nbt`（16913 条，按 runtimeId 顺序）。但**不能直接替换**——查表发现两边的顺序完全不同：
+
+```
+旧表 [0] = blue_candle candles:0 lit:0
+新表 [0] = cyan_terracotta
+新表 [2] = blue_candle candles:0 lit:0
+```
+
+新表开头多 2 条，之后每插入一个新方块就整体后移，差值范围 `+2 ~ +12166`。
+
+所以用**旧表的降射关系反推**：
+
+```
+旧表 NEMCRidToMCRid[i] = j，RIDToMCBlock[j] 是方块 X
+新表里 X 的 key 匹配到下标 k
+→ NEMCRidToMCRid_new[i] = k
+```
+
+这样得到的是**实测映射**，不是「假设恒等」。
+
+### 1.3 状态名不是全局改名
+
+初版按「`facing_direction` → `minecraft:cardinal_direction`」统一转换，结果告示牌解析失败：
+
+```
+新表 darkoak_wall_sign: facing_direction:0
+旧表 darkoak_wall_sign: facing_direction:0
+```
+
+两边一模一样，转换后反而对不上——说明**告示牌的 `facing_direction` 没改名**，只有门、栅栏门、熔炉这类改了。
+
+改成**多候选匹配**：每个方块同时试几种写法（原样、全转换、只转 `direction`、只转 `facing_direction`、只转 `top_slot_bit`），任意一种命中即算成功。这一条把匹配数从 6820 提到 7666。
+
+### 1.4 NEMC 和 MC 是两套命名体系
+
+剩下的缺口不是状态问题，是方块名本身不同：
+
+```
+wood                  → oak_wood / stripped_oak_wood
+stained_hardened_clay → white_terracotta / lime_terracotta …
+stone_block_slab      → smooth_stone_slab / oak_slab / …
+lava_cauldron         → cauldron（液态靠状态区分）
+coral_fan_hang        → tube_coral_wall_fan（靠方块名后缀 + type_bit 区分五种珊瑚）
+colored_torch_rg      → colored_torch_red（不是 red_torch）
+```
+
+补了一套拆名规则（`nemc_states.go`），覆盖颜色、木材、原木、树叶、石头、砂岩、珊瑚、花草、台阶、化学台、炼药锅、TNT、彩色火把等 20 类。
+
+### 1.5 结果
+
+```
+低点   4524 / 8289    54.6%
+终点   8175 / 8230    99.3%
+```
+
+文件从 387 KB 降到 89 KB（压缩率更高）。
+
+剩余 57 条（0.7%）是 `stone_block_slab4 + stone_slab_type_4=stone`、`chain`（pmmp 数据里没有这个方块）、`sculk_sensor` 这类边缘情况。
+
+### 1.6 两个查表 bug
+
+换表后暴露的：
+
+**一、查不到的方块返回 NEMC id 0**
+
+```
+dirt -> nemc 0 -> blue_candle
+```
+
+`MCRidToNEMCRid` 里「未映射」的位置填的是 0，而新表的 NEMC id 0 是 `blue_candle`——合法方块。两者混在一起，所有映射失败的方块都会拿到蓝蜡烛的 ID。
+
+修法：加 `invalidNEMC = 0xFFFFFFFF` 哨兵，`load()` 时反向扫一遍把没被引用的位置改成哨兵。
+
+**二、`legacyName` 把新名倒回旧名**
+
+```
+oak_planks -> NEMCRuntimeID 查不到
+```
+
+`NEMCRuntimeID` 先调 `legacyName(n)` 把新名转回旧名再查表，但新表存的就是新名字，旧名（`planks`）不存在。
+
+修法：先查原名，查不到再试旧名。
+
+---
+
+## 2. BDX 的状态名转换
+
+### 2.1 问题
+
+`ModernBlock` 只处理台阶、石砖、石英、`light_block`、门的方向这几类。`dirt_type`、`stone_type`、`color` 这些会被原样保留。
+
+表现出来是：
+
+```
+导出方块名：minecraft:dirt["dirt_type"="normal"]
+           minecraft:stone["stone_type"="stone"]
+```
+
+1.21.130 的 `dirt` 没有 `dirt_type`，`stone` 没有 `stone_type`。带上去 `setblock` 被判成非法方块，服务端静默丢弃。
+
+### 2.2 更隐蔽的一个：颜色被吞
+
+```
+修复前：white_terracotta × 152516
+修复后：lime_terracotta 145774 + white_terracotta 6373
+```
+
+`color` 状态被 `normalizeJavaStates` 的白名单挡住丢掉之后，所有颜色的陶瓦都成了 `white_terracotta`——导进去是一片白墙。用户能看出「颜色不对」，但看不出是「状态字段丢了」。
+
+### 2.3 做法
+
+新增 `internal/blockmap/nemc_states.go`，在 `ModernBlock` 的第 6 阶段（Java 状态转换之前）插入 `modernNEMC`：
+
+```go
+curName := name
+if nn, ns, ok := modernNEMC(bare, st); ok {
+    curName = nn
+    st = ns
+}
+newName := ModernName(curName)
+```
+
+规则集（20 类）：
+
+```
+颜色拆名    color=red + wool → red_wool
+木材拆名    wood_type=spruce + planks → spruce_planks
+石头拆名    stone_type=granite → granite
+原木拆名    old_log_type=oak → oak_log
+树叶拆名    old_leaf_type=oak → oak_leaves
+陶瓦拆名    color=lime + stained_hardened_clay → lime_terracotta
+珊瑚拆名    coral_color=blue → tube_coral
+台阶材质    stone_slab_type=sandstone → sandstone_slab
+状态改名    top_slot_bit → minecraft:vertical_half
+方向分流    direction / facing_direction → cardinal / block_face / facing_direction（按方块白名单）
+```
+
+`direction` 和 `facing_direction` 的分流用白名单，不搞一刀切：
+
+```go
+// 转 cardinal：门、栅栏门、箱子、熔炉、南瓜、讲台、营火、末地传送门框
+// 转 block_face：紫水晶系列、避雷针
+// 转 facing_direction：观察者
+// 保留原样：告示牌、化合物创建器、避雷针（pmmp 里还是 facing_direction）
+```
+
+### 2.4 白名单补三个键
+
+`minecraft:vertical_half`、`minecraft:block_face`、`minecraft:facing_direction` 原来不在 `bedrockStates` 里，会被 `normalizeJavaStates` 丢掉。
+
+### 2.5 两个测试期望是错的
+
+```
+modernizeBlock(log, [old_log_type=oak]) 期望 minecraft:oak_log[old_log_type=oak]
+```
+
+这条期望记录的是旧行为。1.21.130 的 `oak_log` 没有 `old_log_type`，带上去直接失败。改成期望 `minecraft:oak_log`，并补了 7 条新用例（`stone_type=granite`、`dirt_type=coarse`、`color=lime` 等）。
+
+---
+
+## 3. 解析进度条停在 99%
+
+```go
+if done >= total {
+    uiRelease("parse")   // 直接释放，永远画不到 100%
+    return
+}
+```
+
+改成先画 100% 再释放：
+
+```go
+if done >= total {
+    uiRenderForce("parse", "  解析建筑 100%%（%s / %s）", ...)
+    uiRelease("parse")
+    return
+}
+```
+
+配了 `uiRenderForce`——`uiRender` 有 100ms 节流，解析只要 3ms 的话那一帧 100% 会被挡掉，用户看到的还是 99%。
+
+---
+
+## 4. 进服期间输入被缓冲但没有提示
+
+进服流程有 10 秒世界加载 + 命令通道等待。这期间敲的命令会被 `bufio.Reader` 缓冲，REPL 启动后一次性执行。
+
+补一句说明：
+
+```
+已进服（机器人名字：xxx），等待 10 秒让世界加载稳定...
+这段时间输入的命令会先排队，等命令通道就绪后按顺序执行
+```
+
+---
+
+## 5. 导入时看不到 `nc>` 提示符
+
+### 5.1 现象
+
+进度条用 `\r\x1b[K` 原地刷新，而提示符 `nc> ` 打印后 `a.ask()` 阻塞等输入——进度条就在这期间把提示符覆盖了。
+
+用户看到满屏进度，以为导入期间不能输入命令。
+
+### 5.2 修法
+
+`uibar` 加提示符感知：
+
+```go
+var uiPromptShown bool   // 提示符是否占着一行
+var uiPromptPending bool // 刚打完、还没换行
+
+func uiPrompt(s string) {
+    uiPromptShown = true
+    uiPromptPending = true
+    fmt.Print(s)
+}
+
+// uiRender 里
+if uiPromptShown && uiPromptPending {
+    fmt.Print("\n")   // 另起一行，别覆盖提示符
+    uiPromptPending = false
+}
+```
+
+REPL 的 `fmt.Print("  nc> ")` 换成 `uiPrompt(...)`，`a.ask()` 之后调 `uiPromptDone()`。
+
+现在提示符留在原行，进度条在下一行刷新。
+
+---
+
+## 6. 调速器上限提高
+
+```go
+// 改前
+maxRate = 2000
+// 改后
+maxRate = 5000
+```
+
+`load` 走的也是 PyRpc 盲发（`SendCommand` 不阻塞），服务端能承受 10000+ 块/秒（`load1` 的 8 并发就是那个量级）。上限从 2000 抬到 5000，初始保持 200——起步保守，让自适应按实际 RTT 往上加。
+
+想顶到上限：`-rate 5000 -no-adaptive`。
+
+---
+
+## 7. 清理掉落物的失败被计入失败数
+
+```
+导入完成，回执 201 条 / 失败 84 条
+落盘的失败命令：kill @e[type=item] × 3
+```
+
+`kill @e[type=item]` 在没有掉落物时选择器匹配不到实体，服务端返回 `executeResult=false`——这是**预期行为**，不是导入失败。
+
+修法：
+
+```go
+if found && !okResult {
+    if cs, _ := cmd.(string); !isNoopFailCmd(cs) {
+        c.cmdFail.Add(1)
+    }
+    c.Logf("[fail] %v", cmd)
+}
+```
+
+```go
+func isNoopFailCmd(cmd string) bool {
+    c := strings.TrimPrefix(strings.TrimSpace(cmd), "/")
+    if !strings.HasPrefix(c, "kill ") { return false }
+    return strings.Contains(c, "@e[type=item]") || strings.Contains(c, "type=item")
+}
+```
+
+一份干净的建筑不会再显示「失败 3 条」。
+
+---
+
+## 8. `nbtID` 的命令方块映射
+
+```go
+// 改前：默认分支把小写名首字母大写就完事
+return strings.ToUpper(n[:1]) + n[1:]
+// 结果："Command_block"（下划线还在）
+```
+
+Bedrock 要求的方块实体 id 是 **`CommandBlock`**（驼峰）。补了映射：
+
+```go
+case "command_block", "chain_command_block", "repeating_command_block":
+    return "CommandBlock"
+case "structure_block":  return "StructureBlock"
+case "jigsaw_block", "jigsaw": return "JigsawBlock"
+case "end_portal":       return "EndPortal"
+case "noteblock", "note_block": return "Music"
+case "flower_pot":       return "FlowerPot"
+case "skull", "skeleton_skull", "wither_skeleton_skull": return "Skull"
+```
+
+这个 bug 之前没暴露，因为命令方块走 `CommandBlockUpdate`（不带 id 字段），只有改走 `BlockActorData` 才会用到。留了对照开关 `NC_CB_BLOCKACTORDATA`。
+
+---
+
+## 9. 传送高度参数
+
+`TeleportY` 保持默认 **300**（服务端行为验证过的值：机器人是「AI 伙伴」实体，服务端会把它拉回原位，tp 到别的高度维持不住）。
+
+新增 `NC_TP_Y` 环境变量可覆盖，`TeleportTarget` 支持负值表示「相对建筑底部偏移」：
+
+```
+NC_TP_Y=300   （默认）
+NC_TP_Y=100   固定在 y=100
+NC_TP_Y=-60   站到建筑底部下方 60 格
+```
+
+---
+
+## 10. 实测
+
+### 10.1 速度
+
+用 `赛博朋克城.schematic` 取 `64×64×64` 一块：
+
+```
+MCEdit .schematic（片段）  64x64x64  方块 16384
+导入完成，用时 0.0 秒，回执 3 条 / 失败 0 条
+导出验证：方块 16384 个（写出 16384）
+```
+
+**16384 块 / 3 条命令**——贪心合并把整块压成 3 条 `fill`，每条覆盖 5461 块。
+
+`128×128×128` 一块：
+
+```
+方块 65536
+回执 201 条 / 失败 84 条
+落盘失败：kill @e[type=item] × 3（清理指令，不计入失败）
+导出验证：方块 200412 个（区域含历史残留）
+```
+
+### 10.2 速度上限取决于能否合并
+
+大面积同种方块（地板、墙、整片石料）速度极高。但纯命令方块墙不行——每个方块的朝向、条件位、模式都可能不同：
+
+```go
+same := func(x, y, z int, name string) bool { ... return ok && n == name }
+```
+
+名字+状态一不同就合并失败，退化成 `setblock` 单块。实测 `2308 块 / 2538 条命令 ≈ 0.9 块/条`。这是方块性质决定的，不是参数问题。
+
+### 10.3 测试
+
+```
+go test -count=1 ./...    13 个包全部通过
+三平台交叉编译             通过
+```
+
+---
+
+## 11. 已知限制
+
+**方块表仍有 57 条无映射**（0.7%）。都是边缘情况，建筑里几乎不会出现。
+
+**纯命令方块建筑导入慢**。受方块性质限制，无法批量合并。
+
+**服务端会丢弃部分 NBT 写入**。命令方块的 `CommandBlockUpdate` 在部分文件上不落地，`NC_CB_BLOCKACTORDATA=1` 可切换到 `BlockActorData` 路径对照。
+
+---
+
+## 12. 产物
+
+```
+nc-windows-amd64.exe          25.0 MB
+nc-linux-amd64                24.7 MB
+nc-linux-arm64                24.0 MB
+nc-linux-amd64.tar.gz          8.7 MB
+nc-linux-arm64.tar.gz          8.2 MB
+check-nc-windows-amd64.exe     6.4 MB
+check-nc-linux-amd64           6.2 MB
+check-nc-linux-arm64           5.9 MB
+.nc-source-beta6.tar.gz        4.9 MB
+sha256.txt
+```
+
+---
+
+## 13. 升级注意
+
+**方块表会变大又变小**。旧表 387 KB，新表 89 KB——内容变多但压缩率更高，二进制体积基本不变。
+
+**`load` 的默认速率提高**。如果服务端开始丢方块，用 `-rate 1000` 退回保守值。
+
+**`TeleportY` 仍是 300**。大建筑上如果发现底部方块缺失，可以试 `NC_TP_Y=-60`。
+
+**导出的方块名是 1.21.130 写法**。`dirt` 而不是 `dirt[dirt_type=normal]`，`lime_terracotta` 而不是 `white_terracotta`。
+
+---
+
+## 致谢
+
+**pmmp/BedrockData** 提供 `canonical_block_states.nbt`（16913 个方块状态），这一版的方块表以它为基准。
+
+**PhoenixBuilder** 的 NEMC 映射表是旧表来源，拆名规则也参考了它的 `block_names.py`。
+
+**gophertunnel** 提供 Bedrock 协议实现。
+
+**neomega** 的启动界面提供了信息组织方式的思路。
+
 # nc 1.0.5 beta5 更新报告
 
 版本号：`nc 1.0.5 beta5`
