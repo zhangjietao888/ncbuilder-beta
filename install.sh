@@ -155,6 +155,53 @@ case ":$PATH:" in
         ;;
 esac
 
+# ---- 8. 报告系统里所有 nc* 的版本 ----
+#
+# 为什么需要：命令名可以有多份（nc / nc-beta / ncbuilder），装完只报自己那份
+# 不够 —— 用户敲的是老名字的话，看到的还是老版本，会以为更新没生效。
+# 这里把所有同名命令都列出来，谁的版本旧一眼就能看见。
+scan_installed() {
+    echo
+    info "系统里的 nc 相关命令："
+    found=0
+    for cand in nc ncbuilder nc-beta ncbuilder-beta; do
+        p=""
+        if [ -x "$dest/$cand" ]; then
+            p="$dest/$cand"
+        else
+            q="$(command -v "$cand" 2>/dev/null || true)"
+            [ -n "$q" ] && p="$q"
+        fi
+        [ -n "$p" ] || continue
+        found=1
+        ver="$("$p" -v 2>/dev/null | head -1 | tr -d '\r')"
+        [ -n "$ver" ] || ver="（版本未知）"
+        info "  $(printf '%-12s' "$cand") $ver"
+        info "  $(printf '%-12s' '') $p"
+    done
+    [ "$found" -eq 1 ] || info "  （没有找到）"
+}
+
+scan_installed
+
+# 历史污染检查：老版 install.sh 曾经把测试版装成 nc，
+# 导致「敲 nc 看到的是 beta 号」。这种情况明确指出来怎么回事、怎么清。
+ncpath=""
+if [ -x "$dest/nc" ]; then ncpath="$dest/nc"; else ncpath="$(command -v nc 2>/dev/null || true)"; fi
+if [ -n "$ncpath" ]; then
+    ncver="$("$ncpath" -v 2>/dev/null | head -1 | tr -d '\r')"
+    case "$ncver" in
+        *beta*)
+            echo
+            warn "注意：$ncpath 装的是测试版（$ncver），但它在稳定版的命令名下。"
+            warn "      这是早期 install.sh 造成的：那时还没有 nc-beta 这个名字。"
+            warn "      想让 nc 回到稳定版，先删掉它再装稳定版："
+            warn "        rm $ncpath"
+            warn "        curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash"
+            ;;
+    esac
+fi
+
 echo
 info "用法："
 info "  $name               交互引导进服"
