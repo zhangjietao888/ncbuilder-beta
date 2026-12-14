@@ -9,30 +9,34 @@
 #   curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 #
 # 装到哪：
-#   Termux   $PREFIX/bin/nc-beta
-#   Linux    /usr/local/bin/nc-beta（有权限时）或 ~/.local/bin/nc-beta
+#   Termux   $PREFIX/bin/nc
+#   Linux    /usr/local/bin/nc（有权限时）或 ~/.local/bin/nc
 #
 # 装的是最新版本（releases/latest），发新版之后这条命令不用改。
 # 想装指定版本：NC_VERSION=v1.0.6-beta6 sh install.sh
 #
 # ---------------------------------------------------------------------------
-# 稳定版 vs 测试版
+# 正式版 vs 测试版
 #
-#   稳定版            仓库 ncbuilder        命令名 nc
-#                      curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
+#   正式版   仓库 ncbuilder
+#            curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash
 #
-#   测试版（本脚本）  仓库 ncbuilder-beta   命令名 nc-beta
+#   测试版   仓库 ncbuilder-beta（本脚本）
 #
-# 两个可以同时装，互不覆盖 —— 稳定版天天用，测试版拿来试新功能。
-# 更新时各跑各的命令，不会串。
+# 两条线装出来都叫 nc —— 同一个位置，同名命令。
+# 装之前会把这个目录里所有旧版本（nc / ncbuilder / nc-beta / ncbuilder-beta
+# 连同 .bak）全部删掉，所以机器上永远只有一个 nc，不会出现
+# 「敲 nc 跑到老版本上」的情况。
+#
+# 换句话说：装哪个就是哪个，后装的覆盖先装的。
 # ---------------------------------------------------------------------------
 
 set -eu
 
 REPO="zhangjietao888/ncbuilder-beta"
-BIN_NAME="nc-beta"
+BIN_NAME="nc"
 # nc-beta 不会和 netcat 撞名，但仍然留一个别名兜底
-ALT_NAME="ncbuilder-beta"
+ALT_NAME="ncbuilder"
 
 info() { printf '  %s\n' "$*"; }
 warn() { printf '  %s\n' "$*" >&2; }
@@ -151,11 +155,11 @@ clean_old() {
 # 装之前先把这个目录里所有旧版本清掉。
 clean_old
 
-# nc-beta 正常不会撞名，兜一层：被别的程序占了就换别名。
+# 清完之后正常不会撞名；万一被别的程序（netcat）占了就换别名。
 name="$BIN_NAME"
 if [ -e "$dest/$BIN_NAME" ]; then
     name="$ALT_NAME"
-    info "$dest/$BIN_NAME 被别的程序占用，改装成 $ALT_NAME"
+    info "$dest/$BIN_NAME 被别的程序占用（多半是 netcat），改装成 $ALT_NAME"
 fi
 
 cp "$tmp/nc" "$dest/$name"
@@ -218,10 +222,8 @@ if [ -n "$ncpath" ]; then
     case "$ncver" in
         *beta*)
             echo
-            warn "注意：$ncpath 装的是测试版（$ncver），但它在稳定版的命令名下。"
-            warn "      这是早期 install.sh 造成的：那时还没有 nc-beta 这个名字。"
-            warn "      想让 nc 回到稳定版，先删掉它再装稳定版："
-            warn "        rm $ncpath"
+            warn "注意：$ncpath 装的是测试版（$ncver）。"
+            warn "      想换回正式版，直接跑正式版那条安装命令即可（会覆盖这一份）："
             warn "        curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash"
             ;;
     esac
@@ -232,8 +234,8 @@ info "用法："
 info "  $name               交互引导进服"
 info "  $name --help        看参数"
 echo
-info "稳定版（命令名 nc）用另一条命令装："
+info "正式版用另一条命令装（同样是 nc，会覆盖这一份）："
 info "  curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder/main/install.sh | bash"
 echo
-info "两个版本的凭据目录是共用的（~/.config/nc 或 %APPDATA%\\nc），"
-info "登录一次就行，不用重复登录。"
+info "两条线的凭据目录是共用的（~/.config/nc 或 %APPDATA%\\nc），"
+info "登录一次就行，换版本不用重新登录。"
