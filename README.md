@@ -12,7 +12,7 @@
 
 # ncbuilder
 
-网易《我的世界》中国版租赁服的建筑导入导出工具。命令行程序，二进制名 `nc`。
+网易《我的世界》中国版租赁服的建筑导入导出工具。命令行程序，二进制名 `nc-beta`。
 
 当前版本：`nc 1.0.6 beta6`
 
@@ -47,12 +47,12 @@ Termux    $PREFIX/bin/nc
 Linux     /usr/local/bin/nc（有写权限时）或 ~/.local/bin/nc
 ```
 
-系统里已经有 `nc`（多半是 netcat）时会改装成 `ncbuilder`，不覆盖它。
+'命令名是 `nc-beta`，不会和稳定版的 `nc` 或系统自带的 netcat 撞名，两个版本可以同时装。'
 
 装指定版本：
 
 ```sh
-NC_VERSION=v1.0.4-beta4 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
+NC_VERSION=v1.0.6-beta6 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 不联网时先手动下 tar.gz，再本地装：
