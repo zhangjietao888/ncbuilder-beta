@@ -121,23 +121,48 @@ else
     mkdir -p "$dest"
 fi
 
-# nc-beta 正常不会撞名，但仍然兜一层：如果那儿躺着的不是我们的，就换别名。
+# ---- 6. 清掉同目录下的旧版本 ----
+#
+# 为什么要在装之前清：命令名有好几个（nc / nc-beta / ncbuilder），
+# 目录里同时躺着两个的时候，用户敲老名字就会跑到老版本上，
+# 以为更新没生效 —— 这正是「装了 beta6，敲 nc 却是 beta4」的成因。
+#
+# 只删我们的（--help 里带"我的世界"），不碰系统的 netcat。
+# .bak 是历次安装留下的备份，一并删掉，免得以后又翻出来跑。
+clean_old() {
+    echo
+    info "清理同目录下的旧版本："
+    removed=0
+    for old in nc ncbuilder nc-beta ncbuilder-beta; do
+        for f in "$dest/$old" "$dest/$old.bak"; do
+            [ -e "$f" ] || continue
+            [ -L "$f" ] && continue
+            # 确认是我们的程序：--help 前几行认得出"我的世界"
+            if "$f" --help 2>/dev/null | head -3 | grep -q "我的世界"; then
+                rm -f "$f"
+                info "  删除 $f"
+                removed=$((removed + 1))
+            fi
+        done
+    done
+    [ "$removed" -gt 0 ] || info "  （没有需要清理的）"
+}
+
+# 装之前先把这个目录里所有旧版本清掉。
+clean_old
+
+# nc-beta 正常不会撞名，兜一层：被别的程序占了就换别名。
 name="$BIN_NAME"
 if [ -e "$dest/$BIN_NAME" ]; then
-    if "$dest/$BIN_NAME" --help 2>&1 | grep -q "我的世界"; then
-        # 是旧版测试版，直接覆盖（不备份，测试版本就是用来反复装的）
-        info "覆盖已有的 $BIN_NAME"
-    else
-        name="$ALT_NAME"
-        info "$dest/$BIN_NAME 已被别的程序占用，改装成 $ALT_NAME"
-    fi
+    name="$ALT_NAME"
+    info "$dest/$BIN_NAME 被别的程序占用，改装成 $ALT_NAME"
 fi
 
 cp "$tmp/nc" "$dest/$name"
 chmod 755 "$dest/$name"
 info "安装到 $dest/$name"
 
-# ---- 6. 验证 ----
+# ---- 7. 验证 ----
 if "$dest/$name" --help 2>&1 | head -3 | grep -q "我的世界"; then
     ver="$("$dest/$name" -v 2>&1 | head -1 | tr -d '\r')"
     info "验证通过：$ver"
@@ -145,7 +170,7 @@ else
     warn "装好了但输出不对，手动跑一下：$dest/$name --help"
 fi
 
-# ---- 7. PATH ----
+# ---- 8. PATH ----
 case ":$PATH:" in
     *":$dest:"*) ;;
     *)
@@ -155,7 +180,7 @@ case ":$PATH:" in
         ;;
 esac
 
-# ---- 8. 报告系统里所有 nc* 的版本 ----
+# ---- 9. 报告系统里所有 nc* 的版本 ----
 #
 # 为什么需要：命令名可以有多份（nc / nc-beta / ncbuilder），装完只报自己那份
 # 不够 —— 用户敲的是老名字的话，看到的还是老版本，会以为更新没生效。
