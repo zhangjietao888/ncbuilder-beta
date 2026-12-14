@@ -13,11 +13,11 @@ import (
 //
 // 反馈用两个信号，都不依赖命令回执（回执是关掉的）：
 //
-//	1. 链路 RTT。服务端吃紧时 ACK 变慢，RTT 会明显升高。用「历史最小值」做基线。
-//	2. 实际达成率 = 这一秒真发出去多少条 / 目标多少条。
-//	   注意不能用「单次 WritePacket 耗时」当信号 -- 那个耗时主要来自我们这边
-//	   flate 压缩 + flush 一个大批次（实测 100~200ms），和服务端负载无关，
-//	   拿它调速会一路降到下限（踩过这个坑）。
+//  1. 链路 RTT。服务端吃紧时 ACK 变慢，RTT 会明显升高。用「历史最小值」做基线。
+//  2. 实际达成率 = 这一秒真发出去多少条 / 目标多少条。
+//     注意不能用「单次 WritePacket 耗时」当信号 -- 那个耗时主要来自我们这边
+//     flate 压缩 + flush 一个大批次（实测 100~200ms），和服务端负载无关，
+//     拿它调速会一路降到下限（踩过这个坑）。
 //
 // 策略：
 //
@@ -40,11 +40,16 @@ type RateController struct {
 
 // NewRateController 建调速器。min <= 0 取 20，max <= 0 取 2000。
 func NewRateController(initial, minRate, maxRate float64) *RateController {
+	// 速率上下限。
+	//
+	// load 走的也是 PyRpc 盲发（SendCommand 不阻塞），实测服务端能承受
+	// 10000+ 块/秒。上限从 2000 抬到 5000，初始保持 200 —— 起步保守，
+	// 让自适应按实际 RTT 慢慢加上去；真跑不满时可以 -rate 5000 直接顶到上限。
 	if minRate <= 0 {
 		minRate = 20
 	}
 	if maxRate <= 0 {
-		maxRate = 2000
+		maxRate = 5000
 	}
 	if initial <= 0 {
 		initial = 200

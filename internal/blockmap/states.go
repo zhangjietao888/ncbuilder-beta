@@ -171,14 +171,24 @@ func ModernBlock(name string, states map[string]any) (string, map[string]any) {
 		}
 	}
 
-	// --- 6. Java 状态名转 Bedrock ---
+	// --- 6. NEMC 老写法转 1.21.130 ---
+	// BDX 文件自带字符串池，池里是导出当年的方块名和状态。
+	// 1.20/1.21 把一批「基名 + 类型状态」的方块扁平成独立方块名，
+	// 名字和状态都要换，否则 setblock 会被判成非法方块。
+	curName := name
+	if nn, ns, ok := modernNEMC(bare, st); ok {
+		curName = nn
+		st = ns
+	}
+
+	// --- 7. Java 状态名转 Bedrock ---
 	// .schem 是 Java 版导出的，状态名和 Bedrock 完全不同（half/type/shape 一套），
 	// 带上去 setblock 直接失败。这里做转换，认不出的一律丢掉。
 	// BDX 来源的状态本来就是 Bedrock 的，会被原样保留。
-	newName := ModernName(name)
+	newName := ModernName(curName)
 	st = normalizeJavaStates(newName, st)
 
-	// --- 7. 兜底：纯改名 ---
+	// --- 8. 兜底：纯改名 ---
 	return newName, st
 }
 

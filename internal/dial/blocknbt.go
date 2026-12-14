@@ -46,6 +46,21 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 
 	// 26/27 号指令直接给了结构，不用解 NBT
 	if nb.CB != nil {
+		// 对照开关：把命令方块数据改成走 BlockActorData。
+		//
+		// CommandBlockUpdate 是标准 Bedrock 包，实测在这条租赁服上
+		// 客户端侧计数正常、服务端不落地（导出回来只剩 id/x/y/z 空壳）。
+		if os.Getenv("NC_CB_BLOCKACTORDATA") != "" {
+			m := commandBlockActorNBT(nb.CB, worldX, worldY, worldZ)
+			if err := c.WritePacket(&packet.BlockActorData{
+				Position: pos,
+				NBTData:  toEncodable(m).(map[string]any),
+			}); err != nil {
+				return fmt.Errorf("发送命令方块 BlockActorData 失败: %w", err)
+			}
+			c.nbtSent.Add(1)
+			return nil
+		}
 		pk := &packet.CommandBlockUpdate{
 			Block:              true,
 			Position:           pos,
@@ -345,6 +360,22 @@ func nbtID(blockName string) string {
 		return "Dispenser"
 	case "dropper":
 		return "Dropper"
+	case "command_block", "chain_command_block", "repeating_command_block":
+		// Bedrock 里三种命令方块的方块实体 id 都是 CommandBlock。
+		// 之前落到默认分支会拼成 "Command_block"，服务端不认。
+		return "CommandBlock"
+	case "structure_block":
+		return "StructureBlock"
+	case "jigsaw_block", "jigsaw":
+		return "JigsawBlock"
+	case "end_portal":
+		return "EndPortal"
+	case "noteblock", "note_block":
+		return "Music"
+	case "flower_pot":
+		return "FlowerPot"
+	case "skull", "skeleton_skull", "wither_skeleton_skull":
+		return "Skull"
 	}
 	return strings.ToUpper(n[:1]) + n[1:]
 }
@@ -558,4 +589,49 @@ func containerItemsFromNBT(m map[string]any, fallback []building.ChestItem) []Co
 		out = append(out, it)
 	}
 	return out
+}
+
+// commandBlockActorNBT 把 BDX 26/27 号指令给的命令方块数据拼成方块实体 NBT。
+//
+// Bedrock 的命令方块方块实体字段：
+//
+//	id            固定 "CommandBlock"
+//	Command       命令文本
+//	CustomName    自定义名
+//	LastOutput    上次输出
+//	TrackOutput   是否记录输出（byte）
+//	conditionalMode 是否条件执行（byte）
+//	auto          是否不需要红石（byte）—— 和 CommandBlockNBT.NeedsRedstone 相反
+//	powered       是否被红石激活
+//	conditionMet  条件是否满足
+func commandBlockActorNBT(cb *building.CommandBlockNBT, x, y, z int) map[string]any {
+	auto := byte(0)
+	if !cb.NeedsRedstone {
+		auto = 1
+	}
+	cond := byte(0)
+	if cb.Conditional {
+		cond = 1
+	}
+	track := byte(0)
+	if cb.TrackOutput {
+		track = 1
+	}
+	return map[string]any{
+		"id":               "CommandBlock",
+		"Command":          cb.Command,
+		"CustomName":       cb.CustomName,
+		"LastOutput":       cb.LastOutput,
+		"LastOutputParams": []any{},
+		"SuccessCount":     int32(0),
+		"TrackOutput":      track,
+		"conditionalMode":  cond,
+		"auto":             auto,
+		"powered":          byte(0),
+		"conditionMet":     byte(0),
+		"x":                int32(x),
+		"y":                int32(y),
+		"z":                int32(z),
+		"isMovable":        byte(1),
+	}
 }

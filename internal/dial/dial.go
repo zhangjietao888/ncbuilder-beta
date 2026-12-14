@@ -410,7 +410,13 @@ func (c *Conn) heartbeatLoop(ch <-chan []byte) {
 				dbgFail := os.Getenv("NC_LOG_CMDFAIL") != ""
 				if cmd, hit := c.cmdByUUID.LoadAndDelete(u); hit {
 					if found && !okResult {
-						c.cmdFail.Add(1)
+						// 清掉落物的 kill 例外：场景里没有掉落物时
+						// "kill @e[type=item]" 必然回 executeResult=false
+						// （选择器匹配不到实体），但这不是导入失败。
+						// 之前它被算进失败数，一份干净的建筑也显示「失败 3 条」。
+						if cs, _ := cmd.(string); !isNoopFailCmd(cs) {
+							c.cmdFail.Add(1)
+						}
 						c.Logf("[fail] %v", cmd)
 						if dbgFail {
 							fmt.Fprintf(os.Stderr, "[cmdfail] uuid=%s cmd=%v raw=%s\n",
@@ -1499,4 +1505,19 @@ var skinDefaultDataB64 string
 // 等于内置皮肤其实没生效。编进二进制后与工作目录无关。
 func defaultSkinData() string {
 	return strings.TrimSpace(skinDefaultDataB64)
+}
+
+// isNoopFailCmd 判断「失败是预期内的」命令，不该计入失败数。
+//
+// 目前只有清理掉落物这一条：kill @e[type=item] 在没有掉落物时
+// 选择器匹配不到实体，服务端返回 executeResult=false，属于正常现象。
+func isNoopFailCmd(cmd string) bool {
+	c := strings.TrimSpace(cmd)
+	if strings.HasPrefix(c, "/") {
+		c = c[1:]
+	}
+	if !strings.HasPrefix(c, "kill ") {
+		return false
+	}
+	return strings.Contains(c, "@e[type=item]") || strings.Contains(c, "type=item")
 }

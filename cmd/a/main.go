@@ -67,7 +67,12 @@ func main() {
 		if total <= 0 || done <= 0 {
 			return
 		}
+		// 先画满 100%，再收尾。
+		//
+		// 原来 done >= total 时直接 uiRelease，进度条永远停在 99% 然后消失 ——
+		// 用户看到的是「解析建筑 99%」一闪而过，像是没跑完。
 		if done >= total {
+			uiRenderForce("parse", "  解析建筑 100%%（%s / %s）", humanSize(done), humanSize(total))
 			uiRelease("parse")
 			return
 		}
@@ -618,6 +623,9 @@ func (a *App) join() error {
 
 	fmt.Printf("\n  已进服（机器人名字：%s），等待 %d 秒让世界加载稳定...\n",
 		a.displayName, int(afterJoinDelay.Seconds()))
+	// 说明清楚：这段时间里敲的命令会被缓冲，等提示符出来才执行。
+	// 不说的话用户会以为自己敲的东西丢了，或者以为已经开始导入了。
+	fmt.Println("  这段时间输入的命令会先排队，等命令通道就绪后按顺序执行")
 	waitWithDots(afterJoinDelay)
 
 	// 设置聊天身份（对话入口要用）
@@ -1003,8 +1011,9 @@ func (a *App) repl() {
 			fmt.Println()
 			return
 		}
-		fmt.Print("  \x1b[32mnc>\x1b[0m ")
+		uiPrompt("  \x1b[32mnc>\x1b[0m ")
 		line := strings.TrimSpace(a.ask())
+		uiPromptDone()
 		if a.eof {
 			fmt.Println()
 			return
@@ -1235,6 +1244,10 @@ func (a *App) repl() {
 			if err := a.cmdPBSign(fields[1:]); err != nil {
 				fmt.Println("  " + err.Error())
 			}
+		case "cbprobe":
+			// cbprobe <x> <y> <z> [命令文本]
+			// 复现 v5.6 的命令方块写入流程，区分「包不可用」和「批量导入缺前提」
+			a.cmdCBProbe(fields[1:])
 		case "testitem":
 			// 验证容器方块实体 NBT 能否写带 NBT 的物品（改名/附魔）
 			if err := a.cmdTestItem(fields[1:]); err != nil {
@@ -2780,6 +2793,17 @@ func (a *App) importOptions() importer.Options {
 	// 实测 1 秒不够：tp 完立刻 fill，跨区块的那部分会被服务端判为
 	// 「目标不存在」整条失败（同一批命令里起点成功、8 格外的终点失败）。
 	// 多等 1 秒，区块下发完，fill 就稳定成功。
+	// 传送高度固定 300，不变。
+	//
+	// 这个值是服务端行为验证过的：机器人是「AI 伙伴」实体，服务端会把它
+	// 拉回原位，tp 到别的高度维持不住，区块就不加载。
+	opt.TeleportY = 300
+	if v := os.Getenv("NC_TP_Y"); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
+			opt.TeleportY = n
+		}
+	}
 	opt.TeleportSettle = 2000 * time.Millisecond
 	if ms := os.Getenv("NC_TP_SETTLE_MS"); ms != "" {
 		var n int

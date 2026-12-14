@@ -28,6 +28,16 @@ var (
 	uiOwner string
 	uiLast  time.Time
 	uiTTY   = isTerminal(os.Stdout)
+
+	// uiPromptShown 提示符当前是否占着一行。
+	//
+	// 进度条用 \r 原地刷新，如果它跟提示符共用一行，等用户敲命令时
+	// 进度条会不停把 "nc> " 覆盖掉 —— 用户看到的是满屏进度，以为
+	// 导入期间不能输入命令。这里让进度条在提示符存在时另起一行。
+	uiPromptShown bool
+
+	// uiPromptPending 提示符刚打完、还没真正换行，下一帧进度要先换行
+	uiPromptPending bool
 )
 
 // uiTermWidth 终端列数（测试里可替换）。
@@ -140,6 +150,11 @@ func uiRender(owner, format string, args ...any) {
 	}
 	uiOwner = owner
 	uiLast = time.Now()
+	// 提示符还在等输入：先换行，别覆盖它
+	if uiPromptShown && uiPromptPending {
+		fmt.Print("\n")
+		uiPromptPending = false
+	}
 	fmt.Printf("\r\x1b[K%s", uiFit(fmt.Sprintf(format, args...)))
 }
 
@@ -192,4 +207,95 @@ func uiEndLine(format string, args ...any) {
 	uiOwner = ""
 	fmt.Printf(format+"\n", args...)
 	uiMu.Unlock()
+}
+
+// uiRenderForce 同 uiRender，但跳过节流。
+//
+// 用于「最后一帧」：解析/导出完成时那一下 100% 必须画出来，
+// 否则被 100ms 节流挡掉，用户看到的是停在 99% 然后消失。
+func uiRenderForce(owner, format string, args ...any) {
+	if !uiTTY {
+		return
+	}
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	uiOwner = owner
+	uiLast = time.Now()
+	fmt.Printf("\r\x1b[K%s", uiFit(fmt.Sprintf(format, args...)))
+}
+
+// uiSuspend 在打印普通输出前调用：把当前进度行清掉并暂停。
+//
+// 为什么需要：进度条用 \r 原地刷新，如果它下面还有输出（比如 REPL 的
+// 提示符行、用户输入的命令回显），刷新时会把那些内容覆盖掉。用户看到
+// 的是「输完命令回车，提示符不见了，只剩进度条」。
+//
+// 用法：
+//
+//	ok := uiSuspend()     // 清行，返回之前是否有进度在显示
+//	fmt.Println("...")   // 正常输出
+//	uiResume(ok)         // 有的话重画
+func uiSuspend() bool {
+	if !uiTTY {
+		return false
+	}
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	if uiOwner == "" {
+		return false
+	}
+	fmt.Print("\r\x1b[K")
+	owner := uiOwner
+	uiOwner = ""
+	return owner != ""
+}
+
+// uiResume 恢复上一个进度行（重新渲染一遍由调用方负责）。
+func uiResume(had bool) {
+	if !had {
+		return
+	}
+	uiMu.Lock()
+	uiLast = time.Time{}
+	uiMu.Unlock()
+}
+
+// uiPrintln 在进度条存在时先清行再打印，然后留空让下一帧自己重画。
+//
+// 这是替代裸 fmt.Println 的安全版本：REPL 的回显、命令结果、
+// 提示信息都该走它，否则进度条刷新会把它们吃掉。
+func uiPrintln(a ...any) {
+	had := uiSuspend()
+	fmt.Println(a...)
+	uiResume(had)
+}
+
+// uiPrintf 同 uiPrintln，格式化版本。
+func uiPrintf(format string, args ...any) {
+	had := uiSuspend()
+	fmt.Printf(format, args...)
+	uiResume(had)
+}
+
+// uiPrompt 打印 REPL 提示符。
+//
+// 走这里而不是裸 fmt.Print：要让 uibar 知道「这一行现在是提示符」，
+// 后续进度刷新会另起一行，不会把提示符盖掉。
+func uiPrompt(s string) {
+	uiMu.Lock()
+	uiPromptShown = true
+	uiPromptPending = true
+	uiMu.Unlock()
+	fmt.Print(s)
+}
+
+// uiPromptDone 用户已经输入完（回车），提示符不再占位。
+func uiPromptDone() {
+	uiMu.Lock()
+	uiPromptShown = false
+	uiPromptPending = false
+	uiMu.Unlock()
+	if uiTTY {
+		fmt.Print("\r\x1b[K")
+	}
 }

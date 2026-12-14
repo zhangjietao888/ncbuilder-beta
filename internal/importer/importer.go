@@ -173,6 +173,10 @@ func TeleportTarget(j building.Job, y int) [3]int {
 	// 世界高度是 -64..320，超出范围的 tp 会静默失败（机器人原地不动），
 	// 区块也就不会加载 -- 表现就是「建筑残缺」。
 	const minY, maxY = -60, 315
+	// 负值 = 相对任务底部偏移（-60 表示站到建筑下方 60 格）
+	if y < 0 {
+		y = j.WY0 + y
+	}
 	if y > maxY {
 		y = maxY
 	}
@@ -200,6 +204,14 @@ func Run(ctx context.Context, v *building.Volume, jobs []building.Job, mover Mov
 	if opt.Radius <= 0 {
 		opt.Radius = 32
 	}
+	// TeleportY 语义：
+	//   > 0        固定用这个高度
+	//   == 0       默认 350（老行为）
+	//   < 0        跟随任务底部（j.WY0 + TeleportY，夹到 -60..315）
+	//
+	// 为什么要「跟随」：固定 300 时，建筑在 y=60..300 的大工程会让机器人
+	// 停在顶上方 100+ 格，客户端只加载玩家附近的垂直段，底下那截区块没数据，
+	// fill 就静默失败。贴着自己要放的那一层，命中率最高。
 	if opt.TeleportY == 0 {
 		opt.TeleportY = 350
 	}

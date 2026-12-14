@@ -39,6 +39,11 @@ type MappingIn struct {
 	AirRID, NEMCAirRID uint32
 }
 
+// invalidNEMC MCRidToNEMCRid 里「没有对应 NEMC id」的哨兵值。
+//
+// 不能用 0：新表的 NEMC id 0 是 blue_candle，是合法方块。
+const invalidNEMC uint32 = 0xFFFFFFFF
+
 var (
 	once    sync.Once
 	mapping *MappingIn
@@ -61,6 +66,25 @@ func load() {
 			return
 		}
 		mapping = &m
+		// 修补 MCRidToNEMCRid：生成表时未映射的位置留的是 0，
+		// 但 0 是蓝蜡烛（blue_candle）的合法 NEMC id，会混淆。
+		// 这里按 NEMCRidToMCRid 反向扫一遍，把没被任何 NEMC id 引用的
+		// 位置改成 invalidNEMC 哨兵。
+		used := make([]bool, len(m.MCRidToNEMCRid))
+		for i := range m.NEMCRidToMCRid {
+			if i < len(m.NEMCRidToVal) && m.NEMCRidToVal[i] == 1 {
+				mc := m.NEMCRidToMCRid[i]
+				if int(mc) < len(used) {
+					used[mc] = true
+				}
+			}
+		}
+		for i := range m.MCRidToNEMCRid {
+			if !used[i] {
+				m.MCRidToNEMCRid[i] = invalidNEMC
+			}
+		}
+
 		nameIdx = make(map[string]uint32, len(m.RIDToMCBlock))
 		for i, b := range m.RIDToMCBlock {
 			if b == nil {
@@ -81,8 +105,6 @@ func NEMCRuntimeID(name string) (uint32, bool) {
 		return 0, false
 	}
 	n := strings.TrimPrefix(strings.TrimSpace(name), "minecraft:")
-	// 调用方可能给的是 1.21.130 的新名字，表里存的是老名字，先倒回去
-	n = legacyName(n)
 	// 去掉状态串
 	if i := strings.Index(n, " "); i >= 0 {
 		n = n[:i]
@@ -90,7 +112,14 @@ func NEMCRuntimeID(name string) (uint32, bool) {
 	if i := strings.Index(n, "["); i >= 0 {
 		n = n[:i]
 	}
+	// 表里存的是 1.21.130 的名字，先用原名查；查不到再试倒回旧名
+	// （旧调用方可能还传 1.19 的叫法，比如 planks / wool）
 	mc, ok := nameIdx[n]
+	if !ok {
+		if legacy := legacyName(n); legacy != "" && legacy != n {
+			mc, ok = nameIdx[legacy]
+		}
+	}
 	if !ok {
 		return 0, false
 	}
@@ -98,9 +127,11 @@ func NEMCRuntimeID(name string) (uint32, bool) {
 		return 0, false
 	}
 	nemc := mapping.MCRidToNEMCRid[mc]
-	if nemc == 0 && mapping.NEMCAirRID != 0 {
-		// 0 也算合法值，但大多数情况下 0 表示"没映射"
-		return nemc, true
+	// 0 不能当成有效值：新表的 NEMC id 0 是 blue_candle，
+	// 而 MCRidToNEMCRid 里没映射的位置也填 0 —— 两者会混。
+	// 用 invalidNEMC 哨兵区分。
+	if nemc == invalidNEMC {
+		return 0, false
 	}
 	return nemc, true
 }

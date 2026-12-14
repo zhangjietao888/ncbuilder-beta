@@ -45,9 +45,19 @@ func TestModernizeBlock(t *testing.T) {
 		{"light_block", `["block_light_level": 15]`, `minecraft:light_block_15`},
 		// 普通改名 + 状态保留
 		{"grass", `["grass_type": "normal"]`, `minecraft:short_grass["grass_type"="normal"]`},
-		{"log", `["old_log_type": "oak"]`, `minecraft:oak_log["old_log_type"="oak"]`},
-		// 不改名的
-		{"stone", `["stone_type": "stone"]`, `minecraft:stone["stone_type"="stone"]`},
+
+		// 1.20/1.21 扁平化：类型状态被拆成独立方块名，状态本身要消失。
+		// 这几条以前期望「保留状态」，那个期望是错的 —— 服务端不认 old_log_type /
+		// stone_type 这些键，带上去 setblock 直接失败。
+		{"log", `["old_log_type": "oak"]`, `minecraft:oak_log`},
+		{"stone", `["stone_type": "stone"]`, `minecraft:stone`},
+		{"stone", `["stone_type": "granite"]`, `minecraft:granite`},
+		{"dirt", `["dirt_type": "normal"]`, `minecraft:dirt`},
+		{"dirt", `["dirt_type": "coarse"]`, `minecraft:coarse_dirt`},
+		{"planks", `["wood_type": "spruce"]`, `minecraft:spruce_planks`},
+		{"stained_hardened_clay", `["color": "lime"]`, `minecraft:lime_terracotta`},
+		{"wool", `["color": "red"]`, `minecraft:red_wool`},
+		{"light_block_placeholder", `[]`, `minecraft:light_block_placeholder`},
 		// 已删除
 		{"chemistry_table", `[]`, ``},
 	}
