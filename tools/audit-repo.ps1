@@ -106,9 +106,27 @@ function Get-RemoteTree {
     if ($r.truncated) { Write-Host '  ⚠ GitHub 返回的树被截断（仓库文件过多），结果可能不全' -ForegroundColor Yellow }
     $map = @{}
     foreach ($t in $r.tree) {
-        if ($t.type -eq 'blob') { $map[$t.path] = [int64]$t.size }
+        if ($t.type -eq 'blob') {
+            $map[$t.path] = [pscustomobject]@{ Size = [int64]$t.size; Sha = [string]$t.sha }
+        }
     }
     return $map
+}
+
+# 本地文件的 Git blob SHA1（和 GitHub tree 返回的 sha 同一套算法）：
+#   sha1("blob " + 字节数 + NUL + 文件内容)
+# 比大小更严格：等长的改动也能比出来。
+function Get-GitBlobSha([string]$path) {
+    $bytes = [System.IO.File]::ReadAllBytes($path)
+    $header = [System.Text.Encoding]::ASCII.GetBytes('blob ' + $bytes.Length + [char]0)
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    try {
+        [void]$sha.TransformBlock($header, 0, $header.Length, $null, 0)
+        [void]$sha.TransformFinalBlock($bytes, 0, $bytes.Length)
+        return ([BitConverter]::ToString($sha.Hash) -replace '-', '').ToLower()
+    } finally {
+        $sha.Dispose()
+    }
 }
 
 function Get-LocalTree {
@@ -119,7 +137,7 @@ function Get-LocalTree {
     foreach ($f in $files) {
         $rel = $f.FullName.Substring($prefixLen).Replace('\', '/')
         if (Test-Excluded $rel) { $excluded += $rel; continue }
-        $map[$rel] = [int64]$f.Length
+        $map[$rel] = [pscustomobject]@{ Size = [int64]$f.Length; Sha = (Get-GitBlobSha $f.FullName) }
     }
     return @{ Map = $map; Excluded = $excluded }
 }
@@ -129,15 +147,17 @@ function Compare-Trees($localMap, $repoMap) {
     $diff = @()
     $extra = @()
     foreach ($k in ($localMap.Keys | Sort-Object)) {
+        $loc = $localMap[$k]
         if (-not $repoMap.ContainsKey($k)) {
-            $missing += [pscustomobject]@{ Path = $k; Local = [int64]$localMap[$k] }
-        } elseif ([int64]$repoMap[$k] -ne [int64]$localMap[$k]) {
-            $diff += [pscustomobject]@{ Path = $k; Repo = [int64]$repoMap[$k]; Local = [int64]$localMap[$k] }
+            $missing += [pscustomobject]@{ Path = $k; Local = [int64]$loc.Size }
+        } elseif ($repoMap[$k].Size -ne $loc.Size -or $repoMap[$k].Sha -ne $loc.Sha) {
+            $sameSize = ($repoMap[$k].Size -eq $loc.Size)
+            $diff += [pscustomobject]@{ Path = $k; Repo = [int64]$repoMap[$k].Size; Local = [int64]$loc.Size; SameSize = $sameSize }
         }
     }
     foreach ($k in ($repoMap.Keys | Sort-Object)) {
         if (-not $localMap.ContainsKey($k) -and -not (Test-Excluded $k)) {
-            $extra += [pscustomobject]@{ Path = $k; Repo = [int64]$repoMap[$k] }
+            $extra += [pscustomobject]@{ Path = $k; Repo = [int64]$repoMap[$k].Size }
         }
     }
     return @{ Missing = $missing; Diff = $diff; Extra = $extra }
@@ -172,9 +192,11 @@ function Show-Report($cmp) {
         Write-Host ''
     }
     if ($cmp.Diff.Count -gt 0) {
-        Write-Host ('  [内容不一致] ' + $cmp.Diff.Count + ' 个（按大小判断）') -ForegroundColor Yellow
+        Write-Host ('  [内容不一致] ' + $cmp.Diff.Count + ' 个（大小或 Git blob SHA 不同）') -ForegroundColor Yellow
         foreach ($d in $cmp.Diff) {
-            Write-Host ('    ' + $d.Path.PadRight(58) + '仓库 ' + $d.Repo.ToString().PadLeft(9) + ' / 本地 ' + $d.Local.ToString().PadLeft(9))
+            $note = ''
+            if ($d.SameSize) { $note = '  (等长，内容不同)' }
+            Write-Host ('    ' + $d.Path.PadRight(58) + '仓库 ' + $d.Repo.ToString().PadLeft(9) + ' / 本地 ' + $d.Local.ToString().PadLeft(9) + $note)
         }
         Write-Host ''
     }
