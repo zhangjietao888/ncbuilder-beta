@@ -14,9 +14,9 @@
 
 网易《我的世界》中国版租赁服的建筑导入导出工具。命令行程序，二进制名 `nc`。
 
-当前版本：`nc 1.0.6 beta6`
+当前版本：`nc 1.0.2 beta1`
 
-把一个本地建筑文件按方块逐个铺到租赁服世界里，再原样导回来做逐项比对。
+把一个本地建筑文件按片导入租赁服世界，并按需把服务端区域导出为 `.mcworld`。
 
 ---
 
@@ -52,7 +52,7 @@ Linux     /usr/local/bin/nc（有写权限时）或 ~/.local/bin/nc
 装指定版本：
 
 ```sh
-NC_VERSION=v1.0.6-beta6 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
+NC_VERSION=v1.0.2-beta1 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 不联网时先手动下 tar.gz，再本地装：
@@ -85,8 +85,8 @@ nc -v
 输出三行：
 
 ```
-nc 1.0.5 beta5
-构建时间：2026-12-13T22:44:52+08:00
+nc 1.0.2 beta1
+构建时间：2026-12-20T15:36:39+08:00
 目标平台：linux/arm64
 ```
 
@@ -123,7 +123,6 @@ restart                        用上次的账号和服务器重新进服
 reload <x y z>                 补导单块 16³
 reload <x1 y1 z1 x2 y2 z2>     补导一块范围
 reload1                        续导上次没导完的任务（读断点接下去）
-test                           导入内嵌的标准测试建筑
 help                           帮助
 quit                           退出
 ```
