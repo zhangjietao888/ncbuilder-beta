@@ -7,11 +7,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -423,6 +425,65 @@ func (conn *Conn) WritePacket(pk packet.Packet) error {
 			conn.packetFunc(*conn.hdr, buf.Bytes()[l:], conn.LocalAddr(), conn.RemoteAddr())
 		}
 		conn.bufferedSend = append(conn.bufferedSend, append([]byte(nil), buf.Bytes()...))
+	}
+	return nil
+}
+
+// WritePacketBatch marshals several packets under one sendMu critical section,
+// then encodes them into ONE compressed connection batch. Official client 1.21.130
+// sends StartItemUseOn + Animate + UseItem InventoryTransaction + PlayerAuthInput
+// in the same batch (captured official chest click rec2063).
+func (conn *Conn) WritePacketBatch(pks []packet.Packet) error {
+	select {
+	case <-conn.ctx.Done():
+		return conn.closeErr("write packet batch")
+	default:
+	}
+	conn.paceWrite()
+	conn.sendMu.Lock()
+	defer conn.sendMu.Unlock()
+	// A batch must contain ONLY the packets passed to this call. Previously buffered
+	// packets (e.g. SyncHand's replaceitem command event) are flushed first as their
+	// own batch instead of being prepended to the official click batch.
+	if len(conn.bufferedSend) > 0 {
+		if err := conn.enc.Encode(conn.bufferedSend); err != nil && !errors.Is(err, net.ErrClosed) {
+			panic(fmt.Errorf("error encoding prior packet batch: %w", err))
+		}
+		for i := range conn.bufferedSend {
+			conn.bufferedSend[i] = nil
+		}
+		conn.bufferedSend = conn.bufferedSend[:0]
+	}
+	for _, pk := range pks {
+		buf := internal.BufferPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		conn.hdr.PacketID = pk.ID()
+		_ = conn.hdr.Write(buf)
+		l := buf.Len()
+		for _, converted := range conn.proto.ConvertFromLatest(pk, conn) {
+			converted.Marshal(conn.proto.NewWriter(buf, conn.shieldID.Load()))
+			if conn.packetFunc != nil {
+				conn.packetFunc(*conn.hdr, buf.Bytes()[l:], conn.LocalAddr(), conn.RemoteAddr())
+			}
+			conn.bufferedSend = append(conn.bufferedSend, append([]byte(nil), buf.Bytes()...))
+		}
+		buf.Reset()
+		internal.BufferPool.Put(buf)
+	}
+	if len(conn.bufferedSend) > 0 {
+		if os.Getenv("NC_DUMP_BATCH_HEX") != "" {
+			fmt.Printf("[batchhex] packets=%d\n", len(conn.bufferedSend))
+			for i, b := range conn.bufferedSend {
+				fmt.Printf("[batchhex] %d len=%d %s\n", i, len(b), hex.EncodeToString(b))
+			}
+		}
+		if err := conn.enc.Encode(conn.bufferedSend); err != nil && !errors.Is(err, net.ErrClosed) {
+			panic(fmt.Errorf("error encoding packet batch: %w", err))
+		}
+		for i := range conn.bufferedSend {
+			conn.bufferedSend[i] = nil
+		}
+		conn.bufferedSend = conn.bufferedSend[:0]
 	}
 	return nil
 }

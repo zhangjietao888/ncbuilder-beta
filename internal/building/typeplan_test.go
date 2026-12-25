@@ -109,14 +109,14 @@ func TestBuildTypeGroups(t *testing.T) {
 		t.Fatalf("期望 3 组，得到 %d: %+v", len(gs), gs)
 	}
 	// 依附型必须排最后
-	if gs[len(gs)-1].Name != "minecraft:torch" {
+	if gs[len(gs)-1].Name != "torch" {
 		t.Fatalf("依附型没排最后：%+v", gs)
 	}
 	// 普通方块按最低 Y 从下往上：stone(-60) 在 glass(-58) 前
-	if gs[0].Name != "minecraft:stone" || gs[0].MinY != -60 {
+	if gs[0].Name != "stone" || gs[0].MinY != -60 {
 		t.Fatalf("第一组应为 stone@-60，得到 %s@%d", gs[0].Name, gs[0].MinY)
 	}
-	if gs[1].Name != "minecraft:glass" || gs[1].MinY != -58 {
+	if gs[1].Name != "glass" || gs[1].MinY != -58 {
 		t.Fatalf("第二组应为 glass@-58，得到 %s@%d", gs[1].Name, gs[1].MinY)
 	}
 	// 石头是 8x2x8 一整块 -> 一条 fill 就够

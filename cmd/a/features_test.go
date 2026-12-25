@@ -277,10 +277,10 @@ func TestParseLoadTail(t *testing.T) {
 
 // 片间间隔默认 0（已取消），需要时用环境变量加回来
 func TestTileGap(t *testing.T) {
-	// 默认 400ms：片与片之间留一点间隙，能显著减少服务端周期性掐断（重连次数下降）
+	// 默认 0：小片不能再人为停顿，需要保守限速时显式设置环境变量。
 	t.Setenv("NC_LOAD1_TILE_GAP_MS", "")
-	if got := tileGapFromEnv(); got != 400*time.Millisecond {
-		t.Fatalf("默认应为 400ms，得到 %v", got)
+	if got := tileGapFromEnv(); got != 0 {
+		t.Fatalf("默认应为 0，得到 %v", got)
 	}
 	t.Setenv("NC_LOAD1_TILE_GAP_MS", "0")
 	if got := tileGapFromEnv(); got != 0 {

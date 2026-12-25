@@ -286,22 +286,6 @@ func openBDXMode(raw []byte, statOnly bool) (*Volume, error) {
 		}, nil
 	}
 
-	// 跳过命令方块数据（mode + 3 字符串 + int + 4 bool）
-	skipCommandBlock := func() error {
-		if err := r.skip(4); err != nil {
-			return err
-		}
-		for i := 0; i < 3; i++ {
-			if _, err := r.cstr(); err != nil {
-				return err
-			}
-		}
-		if err := r.skip(4); err != nil {
-			return err
-		}
-		return r.skip(4)
-	}
-
 	trace := os.Getenv("NC_BDX_DEBUG") != ""
 	// 统计各种 NBT 指令出现次数（NC_BDX_STATS=1 时打印）
 	stats := map[string]int{}
@@ -600,15 +584,40 @@ func openBDXMode(raw []byte, statOnly bool) (*Volume, error) {
 			nbts = append(nbts, pendingNBT{
 				x: bx, y: by, z: bz, name: normalizeBlockName(nm), cb: cb, kind: "command_block",
 			})
-		case 36: // PlaceCommandBlockWithCommandBlockData(data, ...)
+		case 36: // PlaceCommandBlockWithCommandBlockData(data, mode, command, ...)
 			stats["36 PlaceCommandBlockWithCommandBlockData"]++
-			if _, err := r.u16(); err != nil {
+			// BDXConverter: PlaceCommandBlockWithCommandBlockData
+			//   data u16（方块数据值）+ 与 26/27 号相同的命令方块字段：
+			//   mode u32、command/customName/lastOutput 三个 cstr、
+			//   tickDelay i32、4 个 bool。
+			// 以前这里只读了 data 就把整段 skip 掉了 —— 地铁指令区.bdx 的
+			// 784 个命令方块因此全成了空壳（命令/名字都没写）。
+			data, err := r.u16()
+			if err != nil {
 				return nil, err
 			}
-			place("minecraft:command_block")
-			if err := skipCommandBlock(); err != nil {
+			cb, err := readCommandBlockData()
+			if err != nil {
 				return nil, err
 			}
+			cb.Data = data
+			// 36 号不带 blockConstantStringID：方块种类由 CommandBlockData.Mode 决定
+			// （0 脉冲 / 1 循环 / 2 链式），朝向和条件模式在 BlockData 里：
+			//   低 3 位 = facing_direction(0..5)，bit3(8) = conditional_bit。
+			// 实测本 BDX：data>=8 的 203 个正好等于 NBT.Conditional 为真的 203 个。
+			// 之前一律放 minecraft:command_block（脉冲、朝下），734 个循环/链式全错。
+			cbNames := []string{"command_block", "repeating_command_block", "chain_command_block"}
+			cbBase := "command_block"
+			if int(cb.Mode) < len(cbNames) {
+				cbBase = cbNames[cb.Mode]
+			}
+			facing := data & 7
+			condBit := data&8 != 0
+			nbName := fmt.Sprintf("minecraft:%s[\"conditional_bit\"=%t,\"facing_direction\"=%d]", cbBase, condBit, facing)
+			place(nbName)
+			nbts = append(nbts, pendingNBT{
+				x: bx, y: by, z: bz, name: nbName, cb: cb, kind: "command_block",
+			})
 		case 37, 38: // 运行时 ID + 箱子数据
 			var rid uint32
 			var err error
@@ -1080,6 +1089,7 @@ func skipNBTPayloadLE(b []byte, pos int, typ byte) (int, error) {
 
 // CommandBlockNBT 命令方块数据（26/27 号指令内联给出，没有原始 NBT）
 type CommandBlockNBT struct {
+	Data               uint16 // BDX 26/27/36 号里的方块 data（数据值；与 mode 的关系待核对）
 	Mode               uint32 // 0 脉冲 1 循环 2 链
 	Command            string
 	CustomName         string

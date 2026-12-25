@@ -83,6 +83,14 @@ func (c *Conn) heldStack() protocol.ItemInstance {
 
 // selectHotbar 切换快捷栏并同步手持物
 func (c *Conn) selectHotbar(slot byte, held protocol.ItemInstance) error {
+	// 官方客户端 MobEquipment.NewItem.StackNetworkID=0（HasNetworkID=false），
+	// 物品以 ItemType+NBT 标识；带着库存 netID 发可能让服务端判定不同步。
+	held.StackNetworkID = 0
+	held.Stack.HasNetworkID = false
+	if held.Stack.ItemType.NetworkID == 348 && len(held.Stack.NBTData) == 0 {
+		// 官方抓包：/give 出来的普通钻石剑 NBTData 只有 Damage:0（没有 RepairCost）。
+		held.Stack.NBTData = map[string]any{"Damage": int32(0)}
+	}
 	if err := c.writeOut(&packet.PlayerHotBar{
 		SelectedHotBarSlot: uint32(slot),
 		WindowID:           0,
@@ -175,6 +183,10 @@ func (c *Conn) resolveClickTarget(pos protocol.BlockPos) containerTarget {
 func (c *Conn) clickAt(pos protocol.BlockPos, face int32, target containerTarget) error {
 	if c.Dead() {
 		return fmt.Errorf("连接已断开")
+	}
+	// NC_CLICK_MODE=official：用官方客户端实测的点击序列（PlayerAction+Animate+InventoryTransaction）。
+	if os.Getenv("NC_CLICK_MODE") == "official" || os.Getenv("NC_CLICK_OFFICIAL") != "" {
+		return c.ClickBlockOfficial(pos, face, target)
 	}
 	// 实验开关：用 Fatalder 的点击姿势（InventoryTransaction + MovePlayer）替代
 	// 老的 PlayerAction/PlayerAuthInput 组合。老姿势在本服会 reason=180 断连。

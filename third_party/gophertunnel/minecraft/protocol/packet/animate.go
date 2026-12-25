@@ -39,6 +39,10 @@ type Animate struct {
 	// SwingSource is the source for swing actions. It is one of the action type constants that
 	// may be found above.
 	SwingSource uint8
+	// SwingSourceExtra 官方 Animate 在可选 SwingSource 字符串之后还有一个 bool 字节（抓包 rec257:
+	// ... 01 08 "interact" 01）。gophertunnel 原版 Marshal 漏写了它，导致同一 batch 里后续的
+	// InventoryTransaction 错位。为 true 时写 1。
+	SwingSourceExtra bool
 }
 
 // ID ...
@@ -57,6 +61,7 @@ func (pk *Animate) Marshal(io protocol.IO) {
 	protocol.OptionalFunc(io, &swingSource, io.String)
 	if val, ok := swingSource.Value(); ok {
 		swingSourceFromString(io, &pk.SwingSource, val)
+		io.Bool(&pk.SwingSourceExtra)
 	}
 }
 

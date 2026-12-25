@@ -157,7 +157,7 @@ func TestSendBlockNBTContainerGoesThroughItemStackRequest(t *testing.T) {
 		}
 	}
 	// 走了 give + 附魔 + 铁砧
-	if missing := f.missingCommands("give @s minecraft:diamond_sword 1 0", "enchant @s 9 5"); len(missing) > 0 {
+	if missing := f.missingCommands("give @s diamond_sword 1 0", "enchant @s 9 5"); len(missing) > 0 {
 		t.Errorf("缺少命令：%v", missing)
 	}
 	// 最后一条请求是把物品放进容器的 Place，且带着改名后的 netID

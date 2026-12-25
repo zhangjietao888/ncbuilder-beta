@@ -178,7 +178,7 @@ type ClientData struct {
 	// is a semi-hex encoded string, usually consisting of 16 characters. That
 	// said, this is not always valid hex, because the last character may be
 	// omitted.
-	PlayFabID string `json:"PlayFabId"`
+	PlayFabID string `json:"PlayFabId,omitempty"`
 	// SkinImageHeight and SkinImageWidth are the dimensions of the skin's image data.
 	SkinImageHeight, SkinImageWidth int
 	// SkinResourcePatch is a base64 encoded string which holds JSON data. The content of the JSON data points
@@ -238,6 +238,11 @@ type ClientData struct {
 	PlatformType int
 	// GraphicsMode is the graphics mode the client is running.
 	GraphicsMode int
+	// SkinIID / BloomData / IsReconnect are present in the official NetEase 1.21.130
+	// clientData JWT (47 keys) but were missing from this fork's struct.
+	SkinIID     string
+	BloomData   string
+	IsReconnect bool
 }
 
 // PersonaPiece represents a piece of a persona skin. All pieces are sent separately.

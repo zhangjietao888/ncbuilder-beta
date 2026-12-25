@@ -212,6 +212,14 @@ func (pk *PlayerAuthInput) Marshal(io protocol.IO) {
 	io.Float32(&pk.HeadYaw)
 	input := pk.InputData.Uint64()
 	io.Varuint64(&input)
+	// 解码时把线上的 varuint64 放回结构体，供抓包分析器读取实际 flags。
+	decodedInput := protocol.NewBitset(64)
+	for bit := 0; bit < 64; bit++ {
+		if input&(uint64(1)<<uint(bit)) != 0 {
+			decodedInput.Set(bit)
+		}
+	}
+	pk.InputData = decodedInput
 	io.Varuint32(&pk.InputMode)
 	io.Varuint32(&pk.PlayMode)
 	io.Varuint32(&pk.InteractionModel)
@@ -366,6 +374,26 @@ func (pk *PlayerAuthInput) marshalV6(io protocol.IO) {
 		io.Varint64(&pk.ClientPredictedVehicle)
 	}
 	io.Vec2(&pk.AnalogueMoveVector)
+	// 官方客户端（1.21.130）尾部额外字段，按 mc_bedrock.bin rec1 的 106 字节 payload 对齐：
+	//   65..72 AnalogueMoveVector(8)
+	//   73     bool false
+	//   74..85 CameraOrientation(12)
+	//   86..93 RawMoveVector(8)
+	//   94     bool false
+	//   95..98 float32 重复 Pitch
+	//   99..102 float32 重复 Yaw
+	//   103..105 bool,true,false
+	var neteaseZero0 bool
+	io.Bool(&neteaseZero0)
 	io.Vec3(&pk.CameraOrientation)
 	io.Vec2(&pk.RawMoveVector)
+	var neteaseZero1 bool
+	io.Bool(&neteaseZero1)
+	io.Float32(&pk.Pitch)
+	io.Float32(&pk.Yaw)
+	var neteaseB2, neteaseB3, neteaseB4 bool
+	neteaseB3 = true
+	io.Bool(&neteaseB2)
+	io.Bool(&neteaseB3)
+	io.Bool(&neteaseB4)
 }

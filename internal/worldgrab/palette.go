@@ -15,6 +15,7 @@
 package worldgrab
 
 import (
+	"sort"
 	"strings"
 	"sync"
 )
@@ -87,6 +88,24 @@ func (p *Palette) Name(rid uint32) (string, bool) {
 		return "", false
 	}
 	return e.Name, true
+}
+
+// FindByName 按方块/物品名找所有候选运行时 ID（升序）。名字可带或不带 minecraft: 前缀。
+func (p *Palette) FindByName(name string) []uint32 {
+	if p == nil {
+		return nil
+	}
+	name = trimNS(name)
+	p.mu.RLock()
+	var out []uint32
+	for rid, e := range p.m {
+		if e.Name == name {
+			out = append(out, rid)
+		}
+	}
+	p.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 // Len 已有多少项

@@ -16,7 +16,7 @@ import (
 // patchVersionNow 当前客户端补丁版本（从官方抓包确认，2026-11 用的是这个）
 //
 // 之前写 3.10.19.302253 已过期，网关会直接返回空 400。
-const patchVersionNow = "3.10.22.302864" // 与真实客户端抓包一致（2026-12-05 07:50 的 HAR）
+const patchVersionNow = "3.10.37.303431" // 与 2026-12-19 16:54 官方 Android 客户端完整登录 HAR 的 authentication-v2 明文一致
 
 // 各接口基址
 
@@ -86,6 +86,45 @@ func post(path, body, uid, first string, hexHdr bool, base, content string) (int
 		}
 	}
 	return resp.StatusCode, string(raw), nil
+}
+
+// AfterLogin 补齐官方 Android 客户端登录后实际调用的两个 HTTP 接口：
+// pe-user-login-after（登录后初始化/账号资料）与 user-account-id（通行证 account_id 映射）。
+// 官方 HAR（2026-12-19 16:54）在 authentication-v2 之后调用它们；nc 之前完全没有调用。
+func AfterLogin(uid, token string) error {
+	first := md5Hex(token)
+	st, raw, err := post("/pe-user-login-after", `{"client_type": "cocos"}`, uid, first, false, baseGateway, "")
+	if err != nil {
+		return err
+	}
+	if st != 200 {
+		return fmt.Errorf("pe-user-login-after HTTP %d: %s", st, trunc(raw))
+	}
+	var r struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		return fmt.Errorf("pe-user-login-after 响应解析失败: %w", err)
+	}
+	if r.Code != 0 {
+		return fmt.Errorf("pe-user-login-after 被拒: code=%d %s", r.Code, r.Message)
+	}
+	st, raw, err = post("/user-account-id", "", uid, first, false, baseMCLob, "")
+	if err != nil {
+		return err
+	}
+	if st != 200 {
+		return fmt.Errorf("user-account-id HTTP %d: %s", st, trunc(raw))
+	}
+	r.Code, r.Message = 0, ""
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		return fmt.Errorf("user-account-id 响应解析失败: %w", err)
+	}
+	if r.Code != 0 {
+		return fmt.Errorf("user-account-id 被拒: code=%d %s", r.Code, r.Message)
+	}
+	return nil
 }
 
 // ServerEntry 租赁服检索结果
@@ -177,6 +216,7 @@ func Chain(uid, token, clientKeyB64, displayName, serverID string) (string, erro
 		DisplayName   string `json:"displayName"`
 		EngineVersion string `json:"engineVersion"`
 		NeteaseSID    string `json:"netease_sid"`
+		GameType      string `json:"game_type,omitempty"`
 		OSName        string `json:"os_name"`
 		PatchVersion  string `json:"patchVersion"`
 		// UID 官方客户端发的是数字（抓包确认），发字符串会被网关拒
@@ -188,7 +228,18 @@ func Chain(uid, token, clientKeyB64, displayName, serverID string) (string, erro
 	var uidNum int64
 	fmt.Sscanf(uid, "%d", &uidNum)
 	// 调试用：可临时改几个字段，定位 auth2 500 的原因
+	// 注意：不能直接把这里改成 Windows/新版链值。实测改成
+	// windows / 3.10.25.303109 / 3.10.27.303432 后 authentication-v2 返回 HTTP 401，
+	// 因为本客户端走的是 Android 账号链接口，其余字段/设备指纹仍成套对应 Android。
+	// 想换成 Windows 身份必须整套抓官方 Windows authentication-v2 请求与设备信息，不能只换版本号。
 	bit, osName, patch, engine := "64", "android", patchVersionNow, "3.10.5.301327"
+	neteaseSID, gameType := serverID+":RentalGame", ""
+	if os.Getenv("NC_A2_WIN") != "" {
+		// 实验分支：官方 Windows 登录链 extraData 中 netease_sid 只有服务器ID，
+		// game_type 单独为 RentalGame；Android 老路径则是 serverID+":RentalGame" 合并字段。
+		bit, osName, patch, engine = "64", "windows", "3.10.27.303432", "3.10.25.303109"
+		neteaseSID, gameType = serverID, "RentalGame"
+	}
 	if v := os.Getenv("NC_A2_BIT"); v != "" {
 		bit = v
 	}
@@ -203,7 +254,7 @@ func Chain(uid, token, clientKeyB64, displayName, serverID string) (string, erro
 	}
 	if err := enc2.Encode(auth2Req{
 		Bit: bit, ClientKey: clientKeyB64, DisplayName: displayName,
-		EngineVersion: engine, NeteaseSID: serverID + ":RentalGame",
+		EngineVersion: engine, NeteaseSID: neteaseSID, GameType: gameType,
 		OSName: osName, PatchVersion: patch, UID: uidNum,
 	}); err != nil {
 		return "", err
@@ -251,7 +302,20 @@ func Chain(uid, token, clientKeyB64, displayName, serverID string) (string, erro
 		}
 		return "", fmt.Errorf("auth2 失败 HTTP %d: %s（追踪号 %s）", st, trunc(resp), lastTraceID)
 	}
-	return dec(resp)
+	chain, err := dec(resp)
+	if err != nil {
+		return "", err
+	}
+	if os.Getenv("NC_SKIP_LOGIN_AFTER") == "" {
+		ts = time.Now()
+		if err := AfterLogin(uid, token); err != nil {
+			// 不直接阻断进服，但必须显式打印，避免再次出现“以为已补齐”。
+			fmt.Printf("   [after-login] 失败：%v\n", err)
+		} else {
+			step("补发登录后账号绑定接口", ts, "")
+		}
+	}
+	return chain, nil
 }
 
 // AddrResult 进服地址

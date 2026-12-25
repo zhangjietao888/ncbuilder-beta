@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -118,10 +120,12 @@ func standPoint(pos protocol.BlockPos, face int32) [3]float64 {
 // clickedPos 点击点（相对方块基准坐标）：面中心往方块里收一点
 func clickedPos(face int32) mgl32.Vec3 {
 	n := faceNormal(face)
+	// 官方抓包：face=4(西, -x) 时 ClickedPosition=(0.0249, 0.640, 0.483)，即命中点在**被点击的那个面平面上**。
+	// 之前写 0.5-n*0.05 得到的是方块内部接近中心的点，face 与命中点不在同一平面。
 	return mgl32.Vec3{
-		float32(0.5 - n[0]*0.05),
-		float32(0.5 - n[1]*0.05),
-		float32(0.5 - n[2]*0.05),
+		float32(0.5 + n[0]*0.49),
+		float32(0.5 + n[1]*0.49),
+		float32(0.5 + n[2]*0.49),
 	}
 }
 
@@ -131,12 +135,66 @@ func clickedPos(face int32) mgl32.Vec3 {
 // 会继续上报旧坐标，服务端仍然认为机器人在远处。
 func (c *Conn) standAndAim(pos protocol.BlockPos, face int32) error {
 	stand := standPoint(pos, face)
+	// 用户实测：机器人视角固定朝 +z（yaw=0），要打开 (5800,150,9900) 的铁砧，应站在它北侧一格
+	// (5800,150,9899) 面朝 +z 点击。此刻不要再用 lookAngles 改视角。
+	if strings.HasPrefix(os.Getenv("NC_CLICK_APPROACH"), "z") {
+		// 用户提示可用小数微调，且点击需在铁砧 r=1 范围内：
+		// (5800.5,150,9899.3) 到铁砧坐标 (5800,150,9900) 距离 sqrt(0.5^2+0.7^2)=0.86 < 1。
+		stand = [3]float64{float64(pos.X()) + 0.5, float64(pos.Y()), float64(pos.Z()) - 0.7}
+	}
+	if strings.HasPrefix(os.Getenv("NC_CLICK_APPROACH"), "east") {
+		// 对齐官方成功点击（rec 1974）：铁砧在 (5802,120,9900) 时，官方站在
+		// (5803.8813,121.39752,9901.926)，朝东面 face=5 点击。换算到任意方块坐标即 + (1.8813,1.3975,1.926)。
+		stand = [3]float64{
+			float64(pos.X()) + 1.8813,
+			float64(pos.Y()) + 1.3975,
+			float64(pos.Z()) + 1.926,
+		}
+	}
+	if v := os.Getenv("NC_CLICK_STAND"); v != "" {
+		// 绝对站位覆盖：NC_CLICK_STAND=x,y,z（用于用户实测确认的站位，如 5806,120,9898）
+		var sx, sy, sz float64
+		if _, err := fmt.Sscanf(v, "%f,%f,%f", &sx, &sy, &sz); err == nil {
+			stand = [3]float64{sx, sy, sz}
+		}
+	}
 	cmd := fmt.Sprintf("tp %.2f %.2f %.2f", stand[0], stand[1], stand[2])
-	if err := c.sendCmd(cmd); err != nil {
+	if os.Getenv("NC_TP_WAIT") != "" {
+		// 等服务器真正执行 tp 并回文本（实测可能要数秒），再继续点击。
+		msg, ok, has, elapsed := c.SendCommandResult(cmd, CmdTimeout())
+		c.netLog("tp wait 回执: ok=%v has=%v elapsed=%v msg=%q cmd=%q", ok, has, elapsed, msg, cmd)
+	} else if os.Getenv("NC_TP_RESULT") != "" {
+		msg, ok, has, elapsed := c.SendCommandResult(cmd, 3*time.Second)
+		c.netLog("tp 回执: ok=%v has=%v msg=%q elapsed=%v cmd=%q", ok, has, msg, elapsed, cmd)
+	} else if err := c.sendCmd(cmd); err != nil {
 		return fmt.Errorf("传送到方块旁失败: %w", err)
 	}
 	c.SetPosition(stand[0], stand[1], stand[2])
-	c.aimAt(blockCenter(pos))
+	// 命令通道的 /tp 实际执行可能有数秒延迟（实测 8.5s/14s）；NC_TP_SLEEP_MS 指定固定等待毫秒数。
+	if v := os.Getenv("NC_TP_SLEEP_MS"); v != "" {
+		if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+		}
+	}
+	if os.Getenv("NC_CLICK_APPROACH") == "z" {
+		st := c.state()
+		st.aimMu.Lock()
+		st.yaw, st.pitch = 0, 0 // 视角固定朝 +z（yaw=0、pitch=0），只靠站位让铁砧在面前
+		st.aimMu.Unlock()
+	} else {
+		c.aimAt(blockCenter(pos))
+	}
+	if os.Getenv("NC_FORCE_YAW") != "" || os.Getenv("NC_FORCE_PITCH") != "" {
+		st := c.state()
+		st.aimMu.Lock()
+		if v, err := strconv.ParseFloat(os.Getenv("NC_FORCE_YAW"), 64); err == nil {
+			st.yaw = float32(v)
+		}
+		if v, err := strconv.ParseFloat(os.Getenv("NC_FORCE_PITCH"), 64); err == nil {
+			st.pitch = float32(v)
+		}
+		st.aimMu.Unlock()
+	}
 	yaw, pitch := c.aimAngles()
 	c.netLog("对准 -> tp (%s) yaw=%.1f pitch=%.1f", cmd[3:], yaw, pitch)
 	if settle := standSettle; settle > 0 {
@@ -225,7 +283,7 @@ func (c *Conn) stopPositionSync() {
 //
 // 官方客户端就是把方块交互放在 PlayerAuthInput 的 ItemInteractionData 里
 // （InputFlagPerformItemInteraction = 34），服务端也按这个字段处理交互。
-func (c *Conn) sendAuthTick(interact *protocol.UseItemTransactionData) error {
+func (c *Conn) buildAuthTick(interact *protocol.UseItemTransactionData) *packet.PlayerAuthInput {
 	x, y, z := c.Position()
 	st := c.state()
 	st.aimMu.Lock()
@@ -233,6 +291,10 @@ func (c *Conn) sendAuthTick(interact *protocol.UseItemTransactionData) error {
 	st.tick++
 	tick := st.tick
 	st.aimMu.Unlock()
+	// 实验：按用户观察（机器人朝 5800 190 9900 抬头、铁砧在身后），把 Pitch 取反。
+	if os.Getenv("NC_PITCH_FLIP") != "" {
+		pitch = -pitch
+	}
 
 	flags := protocol.NewBitset(packet.PlayerAuthInputBitsetSize)
 	// NC_AUTH_NOFLAGS=1：一个位都不设（PhoenixBuilder 的 keepalive 就是这么发的）。
@@ -265,7 +327,11 @@ func (c *Conn) sendAuthTick(interact *protocol.UseItemTransactionData) error {
 		pk.InputData = flags
 		pk.ItemInteractionData = *interact
 	}
-	return c.writeOut(pk)
+	return pk
+}
+
+func (c *Conn) sendAuthTick(interact *protocol.UseItemTransactionData) error {
+	return c.writeOut(c.buildAuthTick(interact))
 }
 
 // sendBlockActionTick 用 PlayerAuthInput.BlockActions 发一次方块交互。

@@ -27,6 +27,28 @@ func (c *Conn) writeOut(pk packet.Packet) error {
 	return c.inner.WritePacket(pk)
 }
 
+// writeBatchOut 将多个包放进同一个压缩批次，规避 inbound handler 在两包之间
+// 触发 Flush 导致批次被拆散（官方 rec2063 四包同批）。
+func (c *Conn) writeBatchOut(pks []packet.Packet) error {
+	if c.sink != nil {
+		for _, pk := range pks {
+			if err := c.sink.WritePacket(pk); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if bw, ok := any(c.inner).(interface{ WritePacketBatch([]packet.Packet) error }); ok {
+		return bw.WritePacketBatch(pks)
+	}
+	for _, pk := range pks {
+		if err := c.inner.WritePacket(pk); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // logf nil 安全的日志（测试里 Logf 可能是 nil）
 func (c *Conn) logf(format string, args ...any) {
 	if c.Logf == nil {

@@ -13,7 +13,7 @@
 #   Linux    /usr/local/bin/nc（有权限时）或 ~/.local/bin/nc
 #
 # 装的是最新版本（releases/latest），发新版之后这条命令不用改。
-# 想装指定版本：NC_VERSION=v1.0.6-beta6 sh install.sh
+# 想装指定版本：NC_VERSION=v1.0.2-beta2 sh install.sh
 #
 # ---------------------------------------------------------------------------
 # 正式版 vs 测试版
@@ -69,7 +69,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # 用 releases/latest：GitHub 会自动指向最新那个 release，
 # 所以这条安装命令在发新版本之后不用改。
-# 想装指定版本：NC_VERSION=v1.0.6-beta6 sh install.sh
+# 想装指定版本：NC_VERSION=v1.0.2-beta2 sh install.sh
 if [ -n "${NC_VERSION:-}" ]; then
     base="https://github.com/$REPO/releases/download/$NC_VERSION"
     info "指定版本 $NC_VERSION"

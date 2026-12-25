@@ -12,6 +12,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -38,19 +39,35 @@ func (a *App) startImport(name string, fn func() error) bool {
 		return false
 	}
 
-	fmt.Printf("   导入已在后台开始（%s）；输入 /命令 可照常执行，输入 stop 可中止\n", name)
+	if !strings.HasPrefix(name, "load1 ") && !strings.HasPrefix(name, "load ") {
+		fmt.Printf("   导入已在后台开始（%s）；输入 /命令 可照常执行，输入 stop 可中止\n", name)
+	}
+	quietLoad := strings.HasPrefix(name, "load1 ") || strings.HasPrefix(name, "load ")
 
 	go func() {
 		defer endTask()
+		showPrompt := false
+		defer func() {
+			// REPL 仍在 ask() 等待输入；后台导入完成后必须重画提示符，
+			// 否则光标停在“导入结束”后面，看起来像卡住，要按回车才出现 nc>。
+			// stop 分支不重画：用户敲完 stop 后 REPL 自己已经会进入下一轮提示符。
+			if showPrompt && !a.quitting.Load() {
+				uiPrompt("  \x1b[32mnc>\x1b[0m ")
+			}
+		}()
 		if err := fn(); err != nil {
 			if isCancelled(err) {
 				fmt.Println("  导入已中止")
 				return
 			}
 			fmt.Println("  导入失败：" + err.Error())
+			showPrompt = true
 			return
 		}
-		fmt.Println("  导入结束")
+		if !quietLoad {
+			fmt.Println("  导入结束")
+		}
+		showPrompt = true
 	}()
 	return true
 }

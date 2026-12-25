@@ -234,9 +234,13 @@ func autoLegacyStates(id, data int) map[string]any {
 
 	// --- 拉杆：data&7 朝向，data&8 通电 ---
 	if id == 69 {
+		directions := []string{
+			"down_east_west", "east", "west", "south",
+			"north", "up_north_south", "up_east_west", "down_north_south",
+		}
 		return map[string]any{
-			"facing_direction": data & 7,
-			"open_bit":         data&8 != 0,
+			"lever_direction": directions[data&7],
+			"open_bit":        data&8 != 0,
 		}
 	}
 

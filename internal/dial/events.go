@@ -126,15 +126,31 @@ func (c *Conn) dispatchInbound(pk packet.Packet) {
 		// 窗口关掉就把方块信息一起删：否则同一个容器 ID 的老窗口会抢新窗口的响应
 		delete(st.winBlock, uint32(p.WindowID))
 		st.mu.Unlock()
+	case *packet.PlayerList:
+		if os.Getenv("NC_LOG_PLAYERLIST") != "" {
+			for _, e := range p.Entries {
+				fmt.Printf("[playerlist] action=%d name=%q uuid=%s xuid=%q euid=%d platformChat=%q build=%d\n",
+					p.ActionType, e.Username, e.UUID.String(), e.XUID, e.EntityUniqueID, e.PlatformChatID, e.BuildPlatform)
+			}
+		}
+	case *packet.UpdateBlock:
+		// 服务端真正使用的方块 runtime ID（用于 UseItemTransactionData.BlockRuntimeID）。
+		if os.Getenv("NC_LOG_PLAYERLIST") != "" {
+			fmt.Printf("[updateblock] pos=%v rid=%d flags=%d layer=%d\n", p.Position, p.NewBlockRuntimeID, p.Flags, p.Layer)
+		}
 	case *packet.MovePlayer:
 		// 服务端把我们传送过去（/tp 或服务端纠正位置）时必须回读坐标。
 		// 之前没接这个包，c.Position() 一直是旧值，点击事务里带的 Position 是错的，
 		// 服务端按「越距」静默丢弃 -- 表现为点了没反应。
 		gd := c.inner.GameData()
+		// 只接受自己的 MovePlayer。实测同一会话里会收到另一个实体 eid=159 的
+		// 大量 mode=0 位置包（本机 eid=160），若不过滤会把本机坐标覆盖成别人的，
+		// 导致 tp/瞄准全部错位。
+		if p.EntityRuntimeID != uint64(gd.EntityRuntimeID) {
+			break
+		}
 		c.netLog("<- MovePlayer eid=%d(本机=%d) pos=%.1f %.1f %.1f mode=%d",
 			p.EntityRuntimeID, gd.EntityRuntimeID, p.Position.X(), p.Position.Y(), p.Position.Z(), p.Mode)
-		// 网易下 eid 可能和 StartGame 里的不一致，所以不再用它过滤--
-		// 只要收到传送包就更新本地坐标（服务端从不给我们发别的实体的 MovePlayer）。
 		c.SetPosition(float64(p.Position.X()), float64(p.Position.Y()), float64(p.Position.Z()))
 	case *packet.InventoryContent:
 		st.invVersion++

@@ -64,6 +64,9 @@ func main() {
 	// 建筑解析进度（.schematic 解压 / .mcworld 解 zip 等）：单行进度条，
 	// 与导入/导出进度共用同一行（uibar 仲裁）。
 	building.ParseProgress = func(done, total int64) {
+		if os.Getenv("NC_VERBOSE_PARSE") == "" {
+			return
+		}
 		if total <= 0 || done <= 0 {
 			return
 		}
@@ -383,6 +386,23 @@ func (a *App) Run() error {
 			if !recovered {
 				return err
 			}
+		} else if isReloginError(err) {
+			// 保存的密码重登失败（安全验证没通过 / 密码不对等）：
+			// loginWithSavedPassword 里已经提示并试过了，这里不再自动重试。
+			// 回到登录菜单，可以改用手机号短信验证码登录。
+			fmt.Println()
+			fmt.Println("  保存的账号密码重登失败，回到登录菜单（可改用手机号短信登录）")
+			a.cred = nil
+			a.relogin = true
+			if lerr := a.ensureLogin(); lerr != nil {
+				return lerr
+			}
+			if err2 := a.ensureServer(); err2 != nil {
+				return err2
+			}
+			if jerr := a.join(); jerr != nil {
+				return jerr
+			}
 		} else {
 			return err
 		}
@@ -399,7 +419,7 @@ joined:
 			if size[0] > 0 && size[1] > 0 && size[2] > 0 {
 				err = a.runLoadRegion(path, origin, size)
 			} else {
-				err = a.runLoad(path, origin)
+				err = a.runLoad1(path, origin, false)
 			}
 			if err != nil {
 				fmt.Println("  " + err.Error())
@@ -544,7 +564,14 @@ func (a *App) ensureServer() error {
 	// 之前这里无条件询问，导致 `-p 350035` 传进来还会再被问一次，
 	// 直接回车就把命令行给的密码覆盖成空 -- 服务器设了密码时会一直进不去。
 	if a.serverPass == "" {
-		if cached := naccount.CachedServerPassword(a.serverCode); cached != "" {
+		cached := naccount.CachedServerPassword(a.serverCode)
+		if cached != "" && isReplCommandWord(cached) {
+			// 曾出现过缓存被写成 "quit"：密码提示读到了喂进来的 REPL 命令。
+			// 之后每次启动都用这个错密码进服，报密码错误。这里直接忽略。
+			fmt.Printf("  忽略异常的缓存密码 %q（像命令词，不是密码），请重新输入\n", cached)
+			cached = ""
+		}
+		if cached != "" {
 			// 记住的密码也要给用户一个明确的选择，不能默默拿来用
 			fmt.Printf("  使用上次记住的租赁服密码（%s）？（y/n，回车 = y）：", strings.Repeat("*", len(cached)))
 			ans := strings.ToLower(strings.TrimSpace(a.ask()))
@@ -555,17 +582,49 @@ func (a *App) ensureServer() error {
 			default:
 				fmt.Print("  租赁服密码（没密码直接回车）：")
 				a.serverPass = a.ask()
+				if isReplCommandWord(a.serverPass) {
+					fmt.Printf("  「%s」是命令词，不当密码用\n", a.serverPass)
+					a.serverPass = ""
+				}
 			}
 		} else {
 			fmt.Print("  租赁服密码（没密码直接回车）：")
 			a.serverPass = a.ask()
+			if isReplCommandWord(a.serverPass) {
+				fmt.Printf("  「%s」是命令词，不当密码用\n", a.serverPass)
+				a.serverPass = ""
+			}
 		}
 	}
 	// 记住这次用的密码，下次不再问
 	if a.serverPass != "" {
-		naccount.SaveServerPassword(a.serverCode, a.serverPass)
+		a.rememberServerPassword(a.serverPass)
 	}
 	return nil
+}
+
+// isReplCommandWord 判断输入是不是显然的 REPL 命令词而不是租赁服密码。
+func isReplCommandWord(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "quit", "exit", "stop", "status", "help", "load", "load1", "reload", "reload1", "sleep", "pos", "anvilmint":
+		return true
+	}
+	return false
+}
+
+// rememberServerPassword 记住租赁服密码：写盘，同时更新内存里的凭据副本。
+//
+// 只调用 naccount.SaveServerPassword 不够：它从磁盘重新读一份凭据改完写回，
+// 而 a.cred 是启动时加载的另一份对象；后面 connect() 收尾又会
+// SaveCredential(a.cred)，把刚存进去的新密码覆盖回旧值。
+// 所以内存这份也要同步。
+func (a *App) rememberServerPassword(pw string) {
+	a.serverPass = pw
+	if a.cred != nil {
+		a.cred.ServerPassword = pw
+		a.cred.ServerPasswordFor = a.serverCode
+	}
+	naccount.SaveServerPassword(a.serverCode, pw)
 }
 
 // promptServerPasswordAgain 进服被拒时重新问一次密码。
@@ -578,8 +637,11 @@ func (a *App) promptServerPasswordAgain(attempt int) bool {
 	if pw == "" {
 		return false
 	}
-	a.serverPass = pw
-	naccount.SaveServerPassword(a.serverCode, pw)
+	if isReplCommandWord(pw) {
+		fmt.Printf("  「%s」是命令词，不当密码用\n", pw)
+		return false
+	}
+	a.rememberServerPassword(pw)
 	return true
 }
 
@@ -705,6 +767,11 @@ func (a *App) connect() (*dial.Conn, error) {
 			fmt.Println("  上次的登录态已失效，改用账号密码重新登录...")
 			if lerr := a.loginWithSavedPassword(); lerr != nil {
 				fmt.Printf("  账号密码重登失败：%v\n", lerr)
+				// 重登失败说明旧 token 已经不能用了，不要拿它继续检索：
+				// 那样只会得到「请先登录」，再触发一次注定失败的重登。
+				// 用 reloginError 包装（Unwrap 保留 *APIError 的分类）：
+				// 外层重试策略能识别风控并停下，Run 能据此回到登录菜单。
+				return nil, &reloginError{err: fmt.Errorf("账号密码重登失败：%w", lerr)}
 			} else {
 				uid, token = a.cred.UID, a.cred.Token
 			}
@@ -720,6 +787,7 @@ func (a *App) connect() (*dial.Conn, error) {
 			ent, err = naccount.SearchServer(a.serverCode, uid, token)
 		} else {
 			fmt.Printf("  账号密码重登失败：%v\n", lerr)
+			return nil, &reloginError{err: fmt.Errorf("需要重新登录：%w", lerr)}
 		}
 	}
 	if err != nil {
@@ -1103,42 +1171,14 @@ func (a *App) repl() {
 						raw, a.conn.CmdEcho()-before, a.conn.CmdFail()-bf)
 				}
 			}
-		case "load":
-			// load = 旧算法（cmdLoad），load1 = 新算法（cmdLoad1），两者互不干扰。
-			// 后台执行：导入过程中仍可继续输入命令，stop 可中止。
-			args := append([]string(nil), fields[1:]...)
-			// 先做参数校验再宣布「已开始」——
-			// 原来 `load` 单敲会先打「导入已在后台开始（load ）」再报用法错，
-			// 看着像已经跑起来了，容易误导。
-			if err := validateLoadArgs(args); err != nil {
-				fmt.Println("  " + err.Error())
-				break
-			}
-			a.startImport("load "+strings.Join(args, " "), func() error { return a.cmdLoad(args) })
-		case "load1":
-			// 新算法：中线切 64x64、Y 整列、按方块种类并发（后台执行）
+		case "load", "load1":
+			// 旧 load/16x8x16 实验算法已删除；load 与 load1 现在都调用
+			// 中线切 64x64、Y 整列、按方块种类并发的 load1 实现。
 			args := append([]string(nil), fields[1:]...)
 			a.startImport("load1 "+strings.Join(args, " "), func() error { return a.cmdLoad1(args) })
 		case "stop", "停止":
 			// 中止正在进行的导入；机器人仍在游戏内，连接不受影响
 			a.stopImport()
-		case "testcheck", "校验":
-			if importRunning() || a.busy.Load() {
-				fmt.Println("  有导入任务正在进行，先 stop 再校验")
-				break
-			}
-			if err := a.cmdTestCheck(fields[1:]); err != nil {
-				fmt.Println("  " + err.Error())
-			}
-		case "test", "测试":
-			// 导入内嵌的标准建筑 + 导出校验。耗时且会连续导入，
-			// 放后台：可 stop、且不会和后台导入并发。
-			args := append([]string(nil), fields[1:]...)
-			// test 需要先交互问坐标，不能包后台（否则 REPL 抢输入，
-			// 坐标会被当成命令，任务又已被占用）。直接同步跑。
-			if err := a.cmdTest(args); err != nil {
-				fmt.Println("  " + err.Error())
-			}
 		case "reload1", "续导":
 			// 读磁盘断点，把上一份任务接着导完（不重头来）。
 			// 和 load/load1 一样放后台：否则 REPL 被占住（stop 打不进去），
@@ -1550,6 +1590,14 @@ func (a *App) repl() {
 		case "itemprobe":
 			// 探测命令通道对物品 NBT/组件语法的支持（附魔/改名实验用）
 			_ = a.cmdItemProbe(fields[1:])
+		case "ctest":
+			if err := a.cmdCTest(fields[1:]); err != nil {
+				fmt.Println("  " + err.Error())
+			}
+		case "anvilmint":
+			if err := a.cmdAnvilMint(fields[1:]); err != nil {
+				fmt.Println("  " + err.Error())
+			}
 		case "probe":
 			// 排障：点一个方块，打印服务端回了哪些包（判定 OpenSign 通不通）
 			if err := a.cmdProbe(fields[1:]); err != nil {
@@ -1565,7 +1613,7 @@ func (a *App) repl() {
 func replHelp() {
 	fmt.Println(`  load <文件> set <x> <y> <z>
       导入建筑到指定坐标。文件格式自动识别：
-      .bdx / .schematic / .schem / .mcstructure / .mcworld / .litematic / .nbt
+        .bdx / .schematic / .schem / .mcstructure / .mcworld / .litematic
       例：load 地铁.bdx set 6000 0 6000
   export <文件名> <x1> <y1> <z1> <x2> <y2> <z2> [保存目录]
       把服务端一块区域导出成 .mcworld（坐标顺序写反了会自动纠正）
@@ -1620,71 +1668,8 @@ func (a *App) printStatus() {
 //	load "C:\Program Files\...\x.schematic" 350000 0 350000
 //	load x.bdx set 700 120 700
 func (a *App) cmdLoad(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("用法：load <文件> [set] <x> <y> <z>")
-	}
-
-	// load 现在默认走 load1 的快路径。
-	//
-	// 实测同一份 10903 块的建筑：load1 用时 16 秒（681 块/秒、100% 完成），
-	// load 卡在 8%（17 块/秒、估算要 9 分钟）。差 40 倍。
-	// 原因是 load 走 importer.Run 的单线程发送，每个任务还有
-	// 「建常加载区 + tp + 等区块」的固定开销；load1 用并发 worker 填满发送窗口。
-	//
-	// 旧算法（16³ 切块、逐块传送）保留在 NC_LOAD_LEGACY=1 下，
-	// 给需要「一块一块来」的场景用。
-	// 默认走旧算法（逐条等回执）。
-	//
-	// 新算法 load1 会把 gamerule sendcommandfeedback 关掉盲发，实测在这服上
-	// 服务端大量丢弃而我们完全不知道：日志报「load1 完成 438575 块」，
-	// 导出却是 0 个方块。同一份文件换旧算法（逐条等回执）能落 31798 块、
-	// 63 种方块，回执 24891 条、失败 5 条。
-	//
-	// 所以默认反过来：要快要盲发时显式设 NC_LOAD_FAST=1。
-	if os.Getenv("NC_LOAD_FAST") != "" {
-		return a.cmdLoad1(args)
-	}
-	// 尾部可能是：x y z        （全量）
-	//             x y z w h l  （只取 wxhxl 一块）
-	n := len(args)
-	var origin [3]int
-	var size [3]int
-	if n >= 6 {
-		var x, y, z, w, h, l int
-		c1, _ := fmt.Sscanf(args[n-6], "%d", &x)
-		c2, _ := fmt.Sscanf(args[n-5], "%d", &y)
-		c3, _ := fmt.Sscanf(args[n-4], "%d", &z)
-		c4, _ := fmt.Sscanf(args[n-3], "%d", &w)
-		c5, _ := fmt.Sscanf(args[n-2], "%d", &h)
-		c6, _ := fmt.Sscanf(args[n-1], "%d", &l)
-		if c1 == 1 && c2 == 1 && c3 == 1 && c4 == 1 && c5 == 1 && c6 == 1 {
-			origin = [3]int{x, y, z}
-			size = [3]int{w, h, l}
-			args = args[:n-6]
-			return a.runLoadRegion(strings.Join(trimSet(args), " "), origin, size)
-		}
-	}
-	if n >= 3 {
-		// 末尾三个都能解析成整数才算坐标
-		var x, y, z int
-		c1, e1 := fmt.Sscanf(args[n-3], "%d", &x)
-		c2, e2 := fmt.Sscanf(args[n-2], "%d", &y)
-		c3, e3 := fmt.Sscanf(args[n-1], "%d", &z)
-		if c1 == 1 && c2 == 1 && c3 == 1 && e1 == nil && e2 == nil && e3 == nil {
-			origin = [3]int{x, y, z}
-			args = args[:n-3]
-		}
-	}
-	// 去掉可能存在的 set 关键字
-	if len(args) > 1 && strings.EqualFold(args[len(args)-1], "set") {
-		args = args[:len(args)-1]
-	}
-	// 剩下的全部拼成路径（支持带空格的路径）
-	path := strings.Join(args, " ")
-	if path == "" {
-		return fmt.Errorf("没有文件名")
-	}
-	return a.runLoad(path, origin)
+	// 兼容旧入口：load 已删除，实际完全委托 load1。
+	return a.cmdLoad1(args)
 }
 
 // ---- 输入 ----
@@ -2424,6 +2409,22 @@ func (a *App) importVolume(v *building.Volume, origin [3]int) error {
 	return nil
 }
 
+// reloginError 标记「保存的密码重登失败」。
+//
+// connect() 里 token 过期后会用保存的密码重登；失败时返回这个类型，
+// 外层据此回到登录菜单（可以改用手机号短信登录），而不是直接退出。
+// Unwrap 保留底层的 *naccount.APIError —— 风控等错误分类不会丢，
+// 外层的重试策略仍然能识别并停下。
+type reloginError struct{ err error }
+
+func (e *reloginError) Error() string { return e.err.Error() }
+func (e *reloginError) Unwrap() error { return e.err }
+
+func isReloginError(err error) bool {
+	var re *reloginError
+	return errors.As(err, &re)
+}
+
 // isAuthError 判断错误是不是「登录凭证失效」
 func isAuthError(err error) bool {
 	if err == nil {
@@ -2465,9 +2466,6 @@ func (a *App) loginWith(method naccount.Method) error {
 	if old := naccount.LoadCredential(); old != nil {
 		cred.ServerCode = old.ServerCode
 	}
-	// 设备必须和登录方式匹配（用错设备号会被判「用户登录已失效」）
-	dev := naccount.DeviceFor(method)
-
 	var acc *naccount.Accounts
 	var err error
 
@@ -2538,24 +2536,7 @@ func (a *App) loginWith(method naccount.Method) error {
 		cred.Account = acct
 		cred.Password = pwd // 随凭据一起加密保存，断线重登用
 		fmt.Println("  正在登录...")
-		for try := 1; try <= 5; try++ {
-			acc, err = naccount.LoginPassword(acct, pwd, dev)
-			if err == nil {
-				break
-			}
-			ae := naccount.AsAPIError(err)
-			if ae.Kind == naccount.ErrSessionKicked {
-				fmt.Printf("  %s，正在重新登录...（第 %d 次）\n", ae.Message, try)
-				time.Sleep(2 * time.Second)
-				continue
-			}
-			if !(ae.Kind == naccount.ErrNeedVerify || ae.Kind == naccount.ErrRiskControl) {
-				break
-			}
-			a.promptAction("网易要求先完成安全验证", []string{
-				"请在官方客户端或网页登录一次该账号，完成验证后再回来",
-			}, ae.Message)
-		}
+		acc, err = a.loginPasswordPrompted(acct, pwd)
 	}
 
 	if err != nil {
@@ -3027,10 +3008,80 @@ func (a *App) afterReconnect() {
 	fmt.Println("  已重新进服")
 }
 
+// loginPasswordPrompted 邮箱账号密码登录，带风控/安全验证处理。
+//
+// 首次登录（loginWith）和 token 过期后的自动重登（loginWithSavedPassword）
+// 共用这一份逻辑：
+//   - 会话被顶：等 2 秒重来
+//   - 风控/安全验证：提示用户去官方客户端或网页完成验证，按回车后再试
+//     最多 5 次；用尽后给错误加上 NoRetry 标记，外层不再静默循环。
+func (a *App) loginPasswordPrompted(acct, pwd string) (*naccount.Accounts, error) {
+	dev := naccount.DeviceFor(naccount.MethodEmail)
+	var acc *naccount.Accounts
+	var err error
+	for try := 1; try <= 5; try++ {
+		acc, err = naccount.LoginPassword(acct, pwd, dev)
+		if err == nil {
+			break
+		}
+		ae := naccount.AsAPIError(err)
+		if ae.Kind == naccount.ErrSessionKicked {
+			fmt.Printf("  %s，正在重新登录...（第 %d 次）\n", ae.Message, try)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		if ae.Kind != naccount.ErrNeedVerify && ae.Kind != naccount.ErrRiskControl {
+			break
+		}
+		a.promptRiskVerify(ae)
+	}
+	if err != nil {
+		ae := naccount.AsAPIError(err)
+		if ae.Kind == naccount.ErrRiskControl || ae.Kind == naccount.ErrNeedVerify {
+			return nil, naccount.StopRetrying(err)
+		}
+		return nil, err
+	}
+	return acc, nil
+}
+
+// promptRiskVerify 提示用户完成网易的「登录安全验证」。
+//
+// 2026-12-18 官方客户端抓包：密码登录命中风控时，mpay 返回 HTTP 403，
+// 响应体里带 verify_url（登录安全验证页面，ticket 已嵌在 URL 里）：
+//
+//	{"reason":"账号存在安全风险，请进行安全验证。","code":1351,
+//	 "verify_url":"https://service.mkey.163.com/mpay/page/assets/risk-reverify/?..."}
+//
+// 有 verify_url 就直接打印出来，用户在浏览器打开、自己完成人机验证，
+// 然后回到 nc 按回车 —— 调用方会重新登录确认。
+// 响应里没有 verify_url 时退回原来的说法。
+func (a *App) promptRiskVerify(ae *naccount.APIError) {
+	if ae == nil {
+		return
+	}
+	if ae.VerifyURL != "" {
+		fmt.Println()
+		fmt.Println("  网易要求先完成登录安全验证。请在浏览器打开下面的地址：")
+		fmt.Println()
+		fmt.Println("    " + ae.VerifyURL)
+		fmt.Println()
+		a.promptAction("完成上面的安全验证后按回车继续", []string{
+			"用手机或电脑浏览器打开上面的地址，按页面提示完成验证",
+			"验证通过后回到这里按回车，程序会重新登录确认",
+		}, ae.Message)
+		return
+	}
+	a.promptAction("网易要求先完成安全验证", []string{
+		"请在官方客户端或网页登录一次该账号，完成验证后再回来",
+		"完成后按回车，程序会重新登录确认",
+	}, ae.Message)
+}
+
 // loginWithSavedPassword 用凭据里保存的邮箱账号密码重新登录
 func (a *App) loginWithSavedPassword() error {
 	saved := a.cred
-	acc, err := naccount.LoginPassword(saved.Account, saved.Password, naccount.DeviceFor(naccount.MethodEmail))
+	acc, err := a.loginPasswordPrompted(saved.Account, saved.Password)
 	if err != nil {
 		return err
 	}

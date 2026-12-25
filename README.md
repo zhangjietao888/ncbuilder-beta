@@ -14,7 +14,7 @@
 
 网易《我的世界》中国版租赁服的建筑导入导出工具。命令行程序，二进制名 `nc`。
 
-当前版本：`nc 1.0.2 beta1`
+当前版本：`nc 1.0.2 beta2`
 
 把一个本地建筑文件按片导入租赁服世界，并按需把服务端区域导出为 `.mcworld`。
 
@@ -47,12 +47,12 @@ Termux    $PREFIX/bin/nc
 Linux     /usr/local/bin/nc（有写权限时）或 ~/.local/bin/nc
 ```
 
-''装出来叫 `nc`，和正式版同名同位置。装之前会把这个目录里所有旧版本清干净，所以机器上永远只有一个 `nc`——装哪个就是哪个。''
+装出来叫 `nc`，和正式版同名同位置。装之前会把这个目录里所有旧版本清干净，所以机器上永远只有一个 `nc`——装哪个就是哪个。
 
 装指定版本：
 
 ```sh
-NC_VERSION=v1.0.2-beta1 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
+NC_VERSION=v1.0.2-beta2 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 不联网时先手动下 tar.gz，再本地装：
@@ -85,8 +85,8 @@ nc -v
 输出三行：
 
 ```
-nc 1.0.2 beta1
-构建时间：2026-12-20T15:36:39+08:00
+nc 1.0.2 beta2
+构建时间：2026-12-25T17:23:47+08:00
 目标平台：linux/arm64
 ```
 

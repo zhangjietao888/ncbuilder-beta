@@ -197,6 +197,7 @@ type Conn struct {
 	opState atomic.Bool
 
 	// CmdOutput 收到命令输出时的回调（REPL 里发 /list 之类要显示服务端返回）
+	cmdOutMu  sync.RWMutex
 	CmdOutput func(cmd, msg string)
 
 	// cmdByUUID 记录最近发出的 AI 命令（uuid -> 命令原文），
@@ -395,9 +396,12 @@ func (c *Conn) heartbeatLoop(ch <-chan []byte) {
 				}
 				dispatchEcho(e)
 			}
-			if c.CmdOutput != nil {
+			c.cmdOutMu.RLock()
+			cmdOut := c.CmdOutput
+			c.cmdOutMu.RUnlock()
+			if cmdOut != nil {
 				if msg, ok := netease.CommandMessage(f.Body); ok {
-					c.CmdOutput(netease.CommandName(f.Body), msg)
+					cmdOut(netease.CommandName(f.Body), msg)
 				}
 			}
 			// 回执到了就把 uuid -> 命令 的登记删掉：这条已经用不上了，
@@ -437,7 +441,12 @@ func (c *Conn) heartbeatLoop(ch <-chan []byte) {
 			}
 			continue
 		}
-		c.Logf("[netease] 收到 %s%s", netease.Describe(f), netease.Brief(f.Body))
+		if brief := netease.Brief(f.Body); !strings.Contains(brief, "vipEventSystem") {
+			c.Logf("[netease] 收到 %s%s", netease.Describe(f), brief)
+		}
+		if os.Getenv("NC_LOG_MODEVENT_FULL") != "" {
+			c.Logf("[modfull] header=%d body=%#v", f.Header, f.Body)
+		}
 
 		// 服务端推的权限表里就有 op，直接用它判断，不用发探针命令
 		if perms, ok := netease.PermissionState(f.Body); ok {
@@ -582,8 +591,13 @@ func run(ctx context.Context, opt Options) (*Conn, error) {
 	}
 
 	noChallengeReply := opt.NoChallengeReply
+	var rawLoginConn []byte
+	if p := os.Getenv("NC_RAW_LOGIN_FILE"); p != "" {
+		rawLoginConn, _ = os.ReadFile(p)
+	}
 	d := minecraft.Dialer{
-		ErrorLog: errLog,
+		ErrorLog:             errLog,
+		RawConnectionRequest: rawLoginConn,
 		IdentityData: login.IdentityData{
 			DisplayName: opt.Identity.DisplayName,
 			Identity:    opt.Identity.Identity,
@@ -595,6 +609,7 @@ func run(ctx context.Context, opt Options) (*Conn, error) {
 		// 这些零值会让服务端看到一个"不像真客户端"的登录包。
 		// 下面的取值来自真实客户端抓包（HAR 里的 device_info）。
 		ClientData: login.ClientData{
+			// 与当前 authentication-v2 的 Android 登录链保持一致；纯 Win 链需要先走通 Windows auth2。
 			DeviceOS:         protocol.DeviceAndroid,
 			GameVersion:      protocol.CurrentVersion,
 			LanguageCode:     "zh_CN",
@@ -609,12 +624,30 @@ func run(ctx context.Context, opt Options) (*Conn, error) {
 			PlatformOnlineID: opt.Identity.XUID,
 			ThirdPartyName:   opt.Identity.DisplayName,
 			ServerAddress:    opt.Address,
-			// 皮肤：gophertunnel 默认给 32x64 纯黑，官方默认皮肤是 64x64。
-			// 这里换成一张合法的 64x64 RGBA 纹理（内容不参与校验，尺寸/格式必须合法）。
-			SkinData:        defaultSkinData(),
-			SkinImageWidth:  64,
-			SkinImageHeight: 64,
-			SkinID:          "Standard_Custom",
+			// 以下取自已抓到的官方 1.21.130 Windows 客户端 clientData（47 字段里的客户端特征）。
+			ArmSize:                          "wide",
+			GraphicsMode:                     1,
+			MaxViewDistance:                  96,
+			MemoryTier:                       4,
+			PlatformType:                     0,
+			PremiumSkin:                      true,
+			TrustedSkin:                      true,
+			OverrideSkin:                     false,
+			CompatibleWithClientSideChunkGen: true,
+			IsEditorMode:                     false,
+			IsReconnect:                      false,
+			SkinData:                         defaultSkinData(),
+			SkinGeometry:                     defaultSkinGeometry(),
+			SkinGeometryVersion:              "MS4yLjU=",
+			SkinResourcePatch:                defaultSkinResourcePatch(),
+			SkinImageWidth:                   64,
+			SkinImageHeight:                  64,
+			SkinID:                           "047303f0-db40-4c17-b637-b0da33b3c6c5.047303f0-db40-4c17-b637-b0da33b3c6c5",
+			SkinIID:                          "4685159469031337971",
+			CapeID:                           "4685159469031337971",
+			SelfSignedID:                     "78c6f0ed-4367-3ce1-b274-64bc854296ef",
+			SkinColour:                       "#0",
+			BloomData:                        "",
 		},
 		ClientKey:   opt.ClientKey,
 		ChainData:   opt.ChainData,
@@ -918,6 +951,12 @@ func run(ctx context.Context, opt Options) (*Conn, error) {
 	// 这里再调一次（内部 sync.Once，重复调用无副作用），保证补包真的发得出去。
 	c.fullSpawnPackets()
 
+	// 登录阶段结束后，服务端下发的生活玩法包（ContainerOpen/InventoryContent/
+	// InventorySlot/ItemStackResponse/InventoryTransaction 等）都只能通过
+	// ReadPacket 取出；此前没有任何人消费 ReadPacket，全被积压在库里。
+	// 启动后台泵，把每个包交给 dispatchInbound（其内部会喂 invTracker/窗口快照）。
+	go c.inboundPump()
+
 	return c, nil
 }
 
@@ -925,6 +964,17 @@ func run(ctx context.Context, opt Options) (*Conn, error) {
 //
 // 外面包一层 recover：底层库在「地址不通 / 端口拒连」这类情况下会直接 panic，
 // 客户端不该因为用户写错地址就崩掉 -- 转成普通错误更好排查。
+// inboundPump 持续消费 ReadPacket 的返回包并分发到 dispatchInbound。
+func (c *Conn) inboundPump() {
+	for {
+		pk, err := c.inner.ReadPacket()
+		if err != nil {
+			return
+		}
+		c.dispatchInbound(pk)
+	}
+}
+
 func Dial(ctx context.Context, opt Options) (c *Conn, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1145,6 +1195,7 @@ func (c *Conn) sendJoinSequence(uid int64, skipMCP bool) {
 		SkinID:         cd.SkinID,
 		SkinItemID:     "",
 		SkipMCP:        skipMCP,
+		ExtraUIInit:    true,
 		NoLoginUID:     c.noLoginUID,
 		UIVariant:      c.uiVariant,
 		VipModule:      c.vipModule,
@@ -1258,7 +1309,11 @@ func (c *Conn) HasOP() (bool, bool) {
 }
 
 // SetCmdOutput 注册命令输出回调
-func (c *Conn) SetCmdOutput(fn func(cmd, msg string)) { c.CmdOutput = fn }
+func (c *Conn) SetCmdOutput(fn func(cmd, msg string)) {
+	c.cmdOutMu.Lock()
+	c.CmdOutput = fn
+	c.cmdOutMu.Unlock()
+}
 
 // CmdFail 服务端回报 executeResult=false 的命令条数
 func (c *Conn) CmdFail() int64 { return c.cmdFail.Load() }
@@ -1498,13 +1553,32 @@ func clientRandomID() int64 {
 //go:embed skin_default.txt
 var skinDefaultDataB64 string
 
+//go:embed skin_official_data.txt
+var skinOfficialDataB64 string
+
+//go:embed skin_official_geometry.txt
+var skinOfficialGeometryB64 string
+
+//go:embed skin_official_patch.txt
+var skinOfficialPatchB64 string
+
 // defaultSkinData 返回内置的 64x64 皮肤纹理（base64，见 skin_default.txt）。
 //
 // 这里必须用 go:embed：之前是运行时按相对路径读 internal/dial/skin_default.txt，
 // 只有从源码根目录运行时才读得到，发布出去的二进制（任意工作目录）拿到的都是空串，
 // 等于内置皮肤其实没生效。编进二进制后与工作目录无关。
 func defaultSkinData() string {
-	return strings.TrimSpace(skinDefaultDataB64)
+	return strings.TrimSpace(skinOfficialDataB64)
+}
+
+// defaultSkinGeometry / defaultSkinResourcePatch 来自官方 1.21.130 客户端 Login(1)
+// clientData 抓包；原 gophertunnel 默认值为空，服务端看到的皮肤特征不完整。
+func defaultSkinGeometry() string {
+	return strings.TrimSpace(skinOfficialGeometryB64)
+}
+
+func defaultSkinResourcePatch() string {
+	return strings.TrimSpace(skinOfficialPatchB64)
 }
 
 // isNoopFailCmd 判断「失败是预期内的」命令，不该计入失败数。

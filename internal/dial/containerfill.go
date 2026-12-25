@@ -68,7 +68,7 @@ var (
 	// giveTimeout 等「give 之后物品进背包」的超时
 	giveTimeout = 3 * time.Second
 	// stackReqTimeout 等 ItemStackResponse 的超时
-	stackReqTimeout = 3 * time.Second
+	stackReqTimeout = 15 * time.Second
 )
 
 // ContainerItem 一件要放进容器的物品（对应 NBT 里 Items 的一条）
@@ -190,14 +190,22 @@ func (c *Conn) OpenContainer(pos protocol.BlockPos, target ...containerTarget) (
 	}
 	t = withDefaultTarget(t)
 	c.startPositionSync()
-	if err := c.clearHand(); err != nil {
-		return 0, err
+	if os.Getenv("NC_USE_EXISTING") == "" && os.Getenv("NC_BLIND_HOTBAR") == "" {
+		if err := c.clearHand(); err != nil {
+			return 0, err
+		}
 	}
 
 	st := c.state()
 	var lastErr error
-	for i := 0; i < len(horizontalFaces)+1; i++ {
-		face := horizontalFaces[i%len(horizontalFaces)]
+	faces := []int32{horizontalFaces[0], horizontalFaces[1], horizontalFaces[2], horizontalFaces[3]}
+	if strings.EqualFold(strings.TrimPrefix(t.Name, "minecraft:"), "anvil") {
+		// 先试官方抓包 rec1518 成功的 Face4；首个事务仍手持真实铁砧64的干净投影，
+		// 若先点其他面，服务端背包重同步会把主手清空，后续 Face4 已丢失官方姿态。
+		faces = []int32{4, 3, 2, 5, 0}
+	}
+	for i := 0; i < len(faces); i++ {
+		face := faces[i]
 		// 丢掉上一次遗留的 ContainerOpen
 		for {
 			select {
@@ -209,6 +217,12 @@ func (c *Conn) OpenContainer(pos protocol.BlockPos, target ...containerTarget) (
 		}
 		if err := c.clickAt(pos, face, t); err != nil {
 			return 0, err
+		}
+		if os.Getenv("NC_ASSUME_OPEN") != "" {
+			const assumedWin = 5 // 官方铁砧 ContainerClose 抓包里的 WindowID=5
+			// 不登记假窗口（st.winBlock），保留窗口 0 的背包跟踪，让 give 的结果能被 waitNewStack 看到。
+			c.netLog("假定容器已打开（NC_ASSUME_OPEN）：(%d,%d,%d) face=%d window=%d", pos.X(), pos.Y(), pos.Z(), face, assumedWin)
+			return assumedWin, nil
 		}
 		win, ok := c.waitContainerOpen(pos, clickTimeout)
 		if ok {
@@ -333,9 +347,19 @@ func (c *Conn) stackRequest(req protocol.ItemStackRequest, timeout time.Duration
 		st.mu.Unlock()
 	}()
 
-	if err := c.writeOut(&packet.ItemStackRequest{
+	// 官方 1.21.130 Windows 抓包：ItemStackRequest(147) 与 PlayerAuthInput(144)
+	// 在同一个压缩批次中发出；不能逐包 writeOut，否则收包循环可能在中间刷新。
+	isr := &packet.ItemStackRequest{
 		Requests: []protocol.ItemStackRequest{req},
-	}); err != nil {
+	}
+	var err error
+	if c.sink != nil {
+		// 离线单测保持只观察业务包。
+		err = c.writeOut(isr)
+	} else {
+		err = c.writeBatchOut([]packet.Packet{isr, c.buildOfficialAuthTick()})
+	}
+	if err != nil {
 		return protocol.ItemStackResponse{}, fmt.Errorf("发 ItemStackRequest 失败: %w", err)
 	}
 	c.netLog("-> ItemStackRequest req=%d actions=%s", req.RequestID, describeActions(req.Actions))
@@ -375,9 +399,8 @@ func (c *Conn) giveItem(name string, count, data int) error {
 	if item == "" {
 		return fmt.Errorf("物品名为空")
 	}
-	if !strings.Contains(item, ":") {
-		item = "minecraft:" + item
-	}
+	// give 的 item 参数不能带 minecraft: 前缀，写实际名字（diamond_sword）。
+	item = strings.TrimPrefix(item, "minecraft:")
 	return c.sendCmd(fmt.Sprintf("give @s %s %d %d", item, count, data))
 }
 
@@ -399,7 +422,7 @@ func (c *Conn) waitNewStack(before map[byte]protocol.ItemInstance, timeout time.
 
 // diffNewStack 找出快照里新出现 / 变化过的物品栈（优先热栏）
 func (c *Conn) diffNewStack(before map[byte]protocol.ItemInstance) (byte, protocol.ItemInstance, bool) {
-	now := c.windowSnapshot(0)
+	now := c.Inventory()
 	check := func(slot byte) (byte, protocol.ItemInstance, bool) {
 		it, ok := now[slot]
 		if !ok || it.Stack.Count == 0 || it.StackNetworkID == 0 {
@@ -473,13 +496,64 @@ func (c *Conn) prepareItem(it ContainerItem, anvilWin uint32) (byte, protocol.It
 	if count <= 0 {
 		count = 1
 	}
-	before := c.windowSnapshot(0)
-	if err := c.giveItem(it.Name, count, it.Data); err != nil {
-		return 0, protocol.ItemInstance{}, err
-	}
-	slot, inst, ok := c.waitNewStack(before, giveTimeout)
-	if !ok {
-		return 0, protocol.ItemInstance{}, fmt.Errorf("give 之后没等到物品进背包（%s x%d）", it.Name, count)
+	var slot byte
+	var inst protocol.ItemInstance
+	if os.Getenv("NC_BLIND_HOTBAR") != "" {
+		// 盲操作：不读服务端背包快照，直接用指令把物品放到快捷栏 0 号槽（Container 29 / Slot 0）。
+		nm := strings.TrimPrefix(it.Name, "minecraft:")
+		cmd := fmt.Sprintf("replaceitem entity @s slot.hotbar 0 minecraft:%s %d %d", nm, count, it.Data)
+		if err := c.sendCmd(cmd); err != nil {
+			return 0, protocol.ItemInstance{}, err
+		}
+		time.Sleep(500 * time.Millisecond)
+		slot = 0
+		// 钻石剑 NetworkID=348，Count=1；StackNetworkID 先填 0，看服务端 ItemStackResponse 是否接受。
+		inst = protocol.ItemInstance{Stack: protocol.ItemStack{
+			ItemType: protocol.ItemType{NetworkID: 348},
+			Count:    1,
+			NBTData:  map[string]any{},
+		}}
+		if v := os.Getenv("NC_BLIND_SN"); v != "" {
+			var sn int
+			if _, err := fmt.Sscanf(v, "%d", &sn); err == nil {
+				inst.StackNetworkID = int32(sn)
+			}
+		}
+		c.netLog("盲操作：已把 %s 放到热栏 0（29/0），StackNetworkID=%d", nm, inst.StackNetworkID)
+	} else if os.Getenv("NC_USE_EXISTING") != "" {
+		// 官方客户端“打开背包”抓包：Interact{ActionType:6, TargetEntityRuntimeID:自己}。
+		// 发它之后服务端会下发 InventoryContent/InventorySlot 背包信息。
+		if os.Getenv("NC_OPEN_INV_PACKET") != "" {
+			if err := c.writeOut(&packet.Interact{ActionType: 6, TargetEntityRuntimeID: c.runtimeID()}); err != nil {
+				return 0, protocol.ItemInstance{}, fmt.Errorf("发送打开背包 Interact 失败: %w", err)
+			}
+			time.Sleep(1000 * time.Millisecond)
+			c.netLog("已发送打开背包 Interact(ActionType=6)")
+		}
+		// 直接使用背包里已有的物品（例如用户先手动/命令放好的钻石剑），不再 clear/give。
+		s, got, ok := c.FindItem()
+		if !ok {
+			return 0, protocol.ItemInstance{}, fmt.Errorf("NC_USE_EXISTING：背包里找不到可用物品")
+		}
+		slot, inst = s, got
+		c.netLog("使用背包已有物品：槽 %d netID=%d count=%d", slot, inst.StackNetworkID, inst.Stack.Count)
+	} else {
+		before := c.Inventory()
+		if os.Getenv("NC_USE_REPLACEITEM_HOTBAR") != "" {
+			// 直接放进热栏 0 号槽，避免 give 到背包任意位置后再用 ItemStackRequest 挪（假定窗口打开时可能无效）。
+			nm := strings.TrimPrefix(it.Name, "minecraft:")
+			cmd := fmt.Sprintf("replaceitem entity @s slot.hotbar 0 minecraft:%s %d %d", nm, count, it.Data)
+			if err := c.sendCmd(cmd); err != nil {
+				return 0, protocol.ItemInstance{}, err
+			}
+		} else if err := c.giveItem(it.Name, count, it.Data); err != nil {
+			return 0, protocol.ItemInstance{}, err
+		}
+		var ok bool
+		slot, inst, ok = c.waitNewStack(before, giveTimeout)
+		if !ok {
+			return 0, protocol.ItemInstance{}, fmt.Errorf("give 之后没等到物品进背包（%s x%d）", it.Name, count)
+		}
 	}
 	// 不在热栏就先挪到 0 号槽（/enchant 只能作用在手握的槽）
 	if slot >= hotbarSize {
@@ -549,17 +623,28 @@ func instFromResponse(resp protocol.ItemStackResponse, slot byte, fallback proto
 //	   FilterStrings = [新名字]
 func (c *Conn) renameInAnvil(anvilWin uint32, slot byte, inst protocol.ItemInstance, name string) (protocol.ItemInstance, error) {
 	count := byte(inst.Stack.Count)
-	// #1 背包 -> 铁砧输入槽
+	// 最新官方抓包 capture_all_c2s rec2076：剑已在快捷栏 0（Container 29/Slot0）时，
+	// 官方直接发 Place(29/slot -> 0/1 铁砧输入槽)，不必经过 60 光标容器。
 	if _, err := c.stackRequest(protocol.ItemStackRequest{
 		RequestID: c.nextRequestID(),
 		Actions: []protocol.StackRequestAction{
-			takeAction(count,
-				sri(contInventory, slot, inst.StackNetworkID),
+			placeAction(count,
+				sri(29, slot, inst.StackNetworkID),
 				sri(contAnvilInput, anvilInputSlot, 0)),
 		},
 	}, stackReqTimeout); err != nil {
-		return protocol.ItemInstance{}, fmt.Errorf("把物品放进铁砧失败: %w", err)
+		return protocol.ItemInstance{}, fmt.Errorf("把物品放进铁砧输入槽失败: %w", err)
 	}
+	// 官方抓包 rec2077：Place 到铁砧输入槽成功后紧跟
+	// Interact{ActionType:4} + MobEquipment(NewItem=空, InventorySlot/HotBarSlot=原热栏槽)。
+	_ = c.writeOut(&packet.Interact{ActionType: 4})
+	_ = c.writeOut(&packet.MobEquipment{
+		EntityRuntimeID: c.runtimeID(),
+		NewItem:         protocol.ItemInstance{},
+		InventorySlot:   slot,
+		HotBarSlot:      slot,
+		WindowID:        0,
+	})
 
 	// 铁砧里的物品（服务端会推窗口内容；没推就用我们自己算的 netID 兜底）
 	inAnvil, ok := c.slotOf(anvilWin, anvilInputSlot)
@@ -588,6 +673,7 @@ func (c *Conn) renameInAnvil(anvilWin uint32, slot byte, inst protocol.ItemInsta
 				sri(contInventory, slot, 0)),
 		},
 		FilterStrings: []string{name},
+		FilterCause:   3, // 官方改名请求实测：FilterStrings=[新名字]、FilterCause=3
 	}, stackReqTimeout)
 	if err != nil {
 		return protocol.ItemInstance{}, fmt.Errorf("铁砧改名失败（%q）: %w", name, err)
@@ -685,14 +771,26 @@ func (c *Conn) FillContainer(pos protocol.BlockPos, blockName string, items []Co
 	c.startPositionSync()
 	defer c.stopPositionSync()
 
-	if err := c.clearHand(); err != nil {
-		return err
+	if os.Getenv("NC_USE_EXISTING") != "" {
+		// 开铁砧前先把服务端的当前热栏槽切到已有物品所在的槽（官方客户端也是先手持该物品再点铁砧）。
+		if s, it, ok := c.FindItem(); ok {
+			if err := c.selectHotbar(s, it); err != nil {
+				return fmt.Errorf("选中已有物品热栏失败: %w", err)
+			}
+			c.netLog("开窗前选中热栏槽 %d（netID=%d count=%d）", s, it.StackNetworkID, it.Stack.Count)
+		}
 	}
-	// 清空背包：既让 give 稳定落进 0 号槽，也免得残留物品干扰 netID 判断
-	if err := c.sendCmd("clear @s"); err != nil {
-		return fmt.Errorf("清空背包失败: %w", err)
+
+	if os.Getenv("NC_USE_EXISTING") == "" {
+		if err := c.clearHand(); err != nil {
+			return err
+		}
+		// 清空背包：既让 give 稳定落进 0 号槽，也免得残留物品干扰 netID 判断
+		if err := c.sendCmd("clear @s"); err != nil {
+			return fmt.Errorf("清空背包失败: %w", err)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
-	time.Sleep(200 * time.Millisecond)
 
 	for start := 0; start < len(items); start += fillBatch {
 		end := start + fillBatch
@@ -718,7 +816,32 @@ func (c *Conn) fillBatchAt(pos protocol.BlockPos, target containerTarget, batch 
 			break
 		}
 	}
+	preSlot := map[int]byte{}
+	preInst := map[int]protocol.ItemInstance{}
 	if needRename {
+		if os.Getenv("NC_PRESTOCK") != "" {
+			// 按用户说明的顺序：点击铁砧之前先把要改名的物品 give 进背包（不在开窗后 give）。
+			for i, it := range batch {
+				if !it.needsRename() {
+					continue
+				}
+				count := it.Count
+				if count <= 0 {
+					count = 1
+				}
+				before := c.Inventory()
+				if err := c.giveItem(it.Name, count, it.Data); err != nil {
+					return err
+				}
+				slot, inst, ok := c.waitNewStack(before, giveTimeout)
+				if !ok {
+					return fmt.Errorf("点击前 give 后没等到物品进背包（%s x%d）", it.Name, count)
+				}
+				preSlot[i] = slot
+				preInst[i] = inst
+				c.netLog("预放物品进背包：%s -> 槽 %d netID=%d", it.Name, slot, inst.StackNetworkID)
+			}
+		}
 		win, cleanup, err := c.openAnvil(pos)
 		if err != nil {
 			return err
@@ -729,7 +852,15 @@ func (c *Conn) fillBatchAt(pos protocol.BlockPos, target containerTarget, batch 
 			if !it.needsRename() {
 				continue
 			}
-			slot, inst, err := c.prepareItem(it, win)
+			var slot byte
+			var inst protocol.ItemInstance
+			if pre, ok := preInst[i]; ok {
+				slot = preSlot[i]
+				inst = pre
+				inst, err = c.renameInAnvil(win, slot, inst, it.CustomName)
+			} else {
+				slot, inst, err = c.prepareItem(it, win)
+			}
 			if err != nil {
 				return err
 			}

@@ -111,8 +111,25 @@ func ModernBlock(name string, states map[string]any) (string, map[string]any) {
 	}
 
 	base := strings.TrimPrefix(name, "minecraft:")
+	if canonical := CanonicalCommandBlockID(base); canonical != "" {
+		base = canonical
+	}
 	double := strings.HasPrefix(base, "double_")
 	bare := strings.TrimPrefix(base, "double_")
+
+	// Old Bedrock/JAVA slabs encode top/bottom as top_slot_bit=true/false.
+	// Current 1.21.130 uses the namespaced vertical_half string. Without this
+	// split commands still contain the obsolete key and are rejected.
+	if !double {
+		if raw, ok := st["top_slot_bit"]; ok {
+			delete(st, "top_slot_bit")
+			if toBool(raw) {
+				st["minecraft:vertical_half"] = "top"
+			} else {
+				st["minecraft:vertical_half"] = "bottom"
+			}
+		}
+	}
 
 	// --- 1. 台阶 ---
 	if key, ok := slabHostKeys[bare]; ok {

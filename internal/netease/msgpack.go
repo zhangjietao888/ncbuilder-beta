@@ -237,6 +237,20 @@ func marshalInto(dst []byte, v any) ([]byte, error) {
 			}
 		}
 		return dst, nil
+	case map[any]any:
+		dst = appendMapHeader(dst, len(x))
+		for key, val := range x {
+			var err error
+			dst, err = marshalInto(dst, key)
+			if err != nil {
+				return nil, err
+			}
+			dst, err = marshalInto(dst, val)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return dst, nil
 	}
 	return nil, fmt.Errorf("msgpack: 不支持的类型 %T", v)
 }

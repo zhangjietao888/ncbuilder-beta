@@ -146,3 +146,44 @@ func (c *Conn) SendCommandResult(cmd string, timeout time.Duration) (msg string,
 		}
 	}
 }
+
+// SendCommandCheck sends one command and returns as soon as the server's
+// executeResult echo arrives. Unlike SendCommandResult it does not wait an
+// extra grace period for text, which makes it suitable for high-throughput
+// receipt-aware placement and for prefill-stone/clear barriers.
+func (c *Conn) SendCommandCheck(cmd string, timeout time.Duration) (ok, hasResult bool, err error) {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	if c.legacyCommand {
+		if e := c.SendCommand(cmd); e != nil {
+			return false, false, e
+		}
+		return true, false, nil
+	}
+	uuid := netease.NewUUID()
+	payload, e := netease.EncodeAICommand(cmd, uuid)
+	if e != nil {
+		return false, false, e
+	}
+	w := registerEchoWaiter(uuid, cmd)
+	defer unregisterEchoWaiter(uuid)
+	if e := c.inner.WritePacket(&rawPacket{id: uint32(netease.PyRpcPacketID), payload: payload}); e != nil {
+		c.MarkDead()
+		return false, false, e
+	}
+	c.aiCmdSent++
+	c.cmdByUUID.Store(uuid, cmd)
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		select {
+		case ev := <-w.ch:
+			if ev.HasResult {
+				return ev.OK, true, nil
+			}
+		case <-deadline.C:
+			return false, false, nil
+		}
+	}
+}

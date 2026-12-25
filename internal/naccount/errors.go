@@ -4,6 +4,7 @@ package naccount
 // 并标出「能不能重试、等多久」。
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -40,6 +41,16 @@ type APIError struct {
 	Message string
 	// Wait 建议等待时长（风控/限流时给）
 	Wait time.Duration
+	// VerifyURL 命中「账号存在安全风险，请进行安全验证」时，服务端在
+	// 登录失败响应里返回的 verify_url。用户需要在浏览器打开这个地址
+	// 完成人机验证，然后回到 nc 按回车重试。
+	VerifyURL string
+	// NoRetry 为 true 时，即使类别本身可重试，也不自动重试。
+	//
+	// 用于「已经和用户交互确认过」的错误：比如账号命中安全验证，
+	// 程序已经提示用户去官方客户端完成验证并等过回车，重试用尽后
+	// 再静默等 3 分钟重弹一遍提示没有意义，直接交还给用户重新启动。
+	NoRetry bool
 }
 
 // Error 实现 error
@@ -47,11 +58,27 @@ func (e *APIError) Error() string { return e.Message }
 
 // Retryable 是否可以自动重试
 func (e *APIError) Retryable() bool {
+	if e.NoRetry {
+		return false
+	}
 	switch e.Kind {
 	case ErrRiskControl, ErrRateLimit, ErrNetwork, ErrNeedVerify, ErrSessionKicked:
 		return true
 	}
 	return false
+}
+
+// StopRetrying 给错误加上「不再自动重试」标记，保留原来的分类和文案。
+//
+// 传入的可能是被 fmt.Errorf("%w") 包过的错误，先解包出 APIError。
+func StopRetrying(err error) error {
+	if err == nil {
+		return nil
+	}
+	ae := AsAPIError(err)
+	cp := *ae
+	cp.NoRetry = true
+	return &cp
 }
 
 // Classify 按 code 与文案给错误分类
@@ -61,7 +88,9 @@ func Classify(code int, msg string) *APIError {
 	e := &APIError{Code: code, Message: txt}
 
 	switch code {
-	case 1373, 403:
+	case 1373, 403, 1351:
+		// 1351 = mpay 登录接口的「账号存在安全风险，请进行安全验证」，
+		// 响应里通常带 verify_url（见 2026-12-18 官方客户端抓包）。
 		e.Kind = ErrRiskControl
 		e.Wait = 3 * time.Minute
 		if e.Message == "" {
@@ -126,14 +155,21 @@ func NewAPIError(kind ErrKind, msg string, wait time.Duration) *APIError {
 }
 
 // AsAPIError 把普通 error 转成 APIError（不是的话按网络/未知处理）
+//
+// 用 errors.As 而不是类型断言：调用方普遍用 fmt.Errorf("%w") 包一层
+// （「检索租赁服失败：%w」之类），原来的 `err.(*APIError)` 对包过的
+// 错误直接失败，风控错误就被降级成 ErrUnknown → 再被当网络错误
+// 15 秒重试一次 —— 日志里「账号存在安全风险」变成「网络异常：…请先登录
+// （建议 15 秒 后重试）」就是这么来的。
 func AsAPIError(err error) *APIError {
 	if err == nil {
 		return nil
 	}
-	if e, ok := err.(*APIError); ok {
+	var e *APIError
+	if errors.As(err, &e) {
 		return e
 	}
-	e := Classify(0, err.Error())
+	e = Classify(0, err.Error())
 	if e.Kind == ErrUnknown {
 		e.Kind = ErrNetwork
 		e.Wait = 15 * time.Second

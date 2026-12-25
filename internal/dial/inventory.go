@@ -60,13 +60,15 @@ func (t *invTracker) handle(pk packet.Packet) {
 			}
 		}
 		if os.Getenv("NC_LOG_INV") != "" {
+			nonEmpty := 0
 			for _, it := range p.Content {
 				if it.Stack.Count > 0 {
+					nonEmpty++
 					fmt.Printf("[inv] content win=%d netID=%d count=%d type=%d\n",
 						p.WindowID, it.StackNetworkID, it.Stack.Count, it.Stack.ItemType.NetworkID)
-					break
 				}
 			}
+			fmt.Printf("[inv] content win=%d nonEmpty=%d len=%d\n", p.WindowID, nonEmpty, len(p.Content))
 		}
 		t.mu.Unlock()
 	case *packet.InventorySlot:

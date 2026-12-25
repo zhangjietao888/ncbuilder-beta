@@ -61,18 +61,22 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 			c.nbtSent.Add(1)
 			return nil
 		}
+		// 按 proloader 的 staging 做法：写命令方块内容时一律先设成
+		// 「需要红石」「不首 tick 执行（auto=0 / ExecuteOnFirstTick=0）」，
+		// 避免源里 auto=1 的指令（/kill @e… 之类）在导入后立刻执行。
+		// 用户要启用时在游戏里自己接红石/改设置即可。
 		pk := &packet.CommandBlockUpdate{
 			Block:              true,
 			Position:           pos,
 			Mode:               nb.CB.Mode,
-			NeedsRedstone:      nb.CB.NeedsRedstone,
+			NeedsRedstone:      true,
 			Conditional:        nb.CB.Conditional,
 			Command:            nb.CB.Command,
 			LastOutput:         nb.CB.LastOutput,
 			Name:               nb.CB.CustomName,
 			ShouldTrackOutput:  nb.CB.TrackOutput,
 			TickDelay:          uint32(nb.CB.TickDelay),
-			ExecuteOnFirstTick: nb.CB.ExecuteOnFirstTick,
+			ExecuteOnFirstTick: false,
 		}
 		if err := c.WritePacket(pk); err != nil {
 			return fmt.Errorf("发送 CommandBlockUpdate（26/27）失败: %w", err)
@@ -81,22 +85,32 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 		return nil
 	}
 
-	// 40 号指令：用物品列表拼一个容器 NBT
+	// 37/38/40 号指令：容器物品列表（只有 Name/Count/Data/Slot，没有改名/附魔）
+	//
+	// 按 proloader 的做法：用 replaceitem block ... slot.container ... 逐槽写入。
+	// 之前这里发 BlockActorData(id+Items)，在这个租赁服上不落库——导出验证过
+	// 箱子是空的（NBT 全炸）。replaceitem 走服务端正常的物品放置逻辑。
+	// 注意：replaceitem 的物品名要带命名空间（与 setblock/fill/give 相反）。
 	if len(nb.Items) > 0 {
-		items := make([]map[string]any, 0, len(nb.Items))
 		for _, it := range nb.Items {
-			items = append(items, map[string]any{
-				"Name":   it.Name,
-				"Count":  int8(it.Count),
-				"Damage": int16(it.Data),
-				"Slot":   int8(it.Slot),
-			})
+			name := strings.TrimSpace(it.Name)
+			if name == "" || it.Count <= 0 || strings.HasSuffix(name, ":air") || name == "air" {
+				continue
+			}
+			if !strings.Contains(name, ":") {
+				name = "minecraft:" + name
+			}
+			cmd := fmt.Sprintf("replaceitem block %d %d %d slot.container %d %s %d %d",
+				worldX, worldY, worldZ, it.Slot, name, it.Count, it.Data)
+			if os.Getenv("NC_LOG_ITEMWRITE") != "" {
+				c.logf("[写物品] %s", cmd)
+			}
+			if err := c.SendCommand(cmd); err != nil {
+				return fmt.Errorf("写容器物品失败: %w", err)
+			}
+			c.nbtSent.Add(1)
+			time.Sleep(4 * time.Millisecond)
 		}
-		m := map[string]any{"id": nbtID(nb.Name), "Items": items}
-		if err := c.WritePacket(&packet.BlockActorData{Position: pos, NBTData: toEncodable(m).(map[string]any)}); err != nil {
-			return fmt.Errorf("发送 BlockActorData（40 号）失败: %w", err)
-		}
-		c.nbtSent.Add(1)
 		return nil
 	}
 
@@ -211,15 +225,16 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 			Block:    true,
 			Position: pos,
 			Mode:     mode,
-			// 参考实现用 !auto：NBT 里的 auto=1 表示「不需要红石」
-			NeedsRedstone:      num(m["auto"]) == 0,
+			// 按 proloader 的 staging 做法：不照搬源的 auto / ExecuteOnFirstTick，
+			// 一律先设成「需要红石」「不首 tick 执行」，避免导入即自动执行源指令。
+			NeedsRedstone:      true,
 			Conditional:        num(m["conditionalMode"]) != 0,
 			Command:            cmd,
 			LastOutput:         str(m["LastOutput"]),
 			Name:               str(m["CustomName"]),
 			ShouldTrackOutput:  num(m["TrackOutput"]) != 0,
 			TickDelay:          uint32(num(m["TickDelay"])),
-			ExecuteOnFirstTick: num(m["ExecuteOnFirstTick"]) != 0,
+			ExecuteOnFirstTick: false,
 		}
 		if err := c.WritePacket(pk); err != nil {
 			return fmt.Errorf("发送 CommandBlockUpdate 失败: %w", err)
@@ -467,6 +482,17 @@ func toEncodable(v any) any {
 		}
 		return out
 	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = toEncodable(val)
+		}
+		return out
+	case []map[string]any:
+		// 40 号指令（容器物品列表）拼出来的 Items 就是 []map[string]any，
+		// 里面 Count / Slot 是 int8。原来的 switch 没覆盖这种切片类型，
+		// 直接透传给了 NBT 编码器：
+		//   panic: nbt: value type int8 (Slot) cannot be translated to an NBT tag
+		// 这里展开成 []any 并逐个递归，让 int8 走下面的 uint8 分支。
 		out := make([]any, len(t))
 		for i, val := range t {
 			out[i] = toEncodable(val)

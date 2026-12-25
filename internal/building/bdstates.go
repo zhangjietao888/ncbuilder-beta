@@ -119,9 +119,9 @@ func formatStateValue(v any) string {
 		return `"` + t + `"`
 	case bool:
 		if t {
-			return "true"
+			return "1"
 		}
-		return "false"
+		return "0"
 	case int:
 		return strconv.Itoa(t)
 	case int32:
@@ -161,6 +161,7 @@ func modernizeBlock(name, statesJSON string) string {
 	if newName == "" {
 		return ""
 	}
+	newStates = blockmap.CompleteBedrockStates(newName, newStates)
 	return newName + statesToBedrockMap(newStates)
 }
 
@@ -177,6 +178,7 @@ func modernizeRuntimeBlock(name string, props map[string]any) string {
 	if newName == "" {
 		return ""
 	}
+	newStates = blockmap.CompleteBedrockStates(newName, newStates)
 	return newName + statesToBedrockMap(newStates)
 }
 
@@ -190,5 +192,6 @@ func modernizeLegacy(name string, props map[string]any) string {
 	if newName == "" {
 		return ""
 	}
+	newStates = blockmap.CompleteBedrockStates(newName, newStates)
 	return newName + statesToBedrockMap(newStates)
 }

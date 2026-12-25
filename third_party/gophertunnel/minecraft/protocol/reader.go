@@ -9,6 +9,7 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"os"
 	"strings"
 	"unsafe"
 
@@ -424,7 +425,7 @@ func (r *Reader) ItemDescriptorCount(i *ItemDescriptorCount) {
 func (r *Reader) ItemInstance(i *ItemInstance) {
 	x := &i.Stack
 	r.Varint32(&x.NetworkID)
-	if x.NetworkID == 0 {
+	if x.NetworkID == 0 || x.NetworkID == -1 {
 		// The item was air, so there is no more data we should read for the item instance. After all, air
 		// items aren't really anything.
 		x.MetadataValue, x.Count, x.BlockRuntimeID, i.StackNetworkID = 0, 0, 0, 0
@@ -448,6 +449,14 @@ func (r *Reader) ItemInstance(i *ItemInstance) {
 
 	var extraData []byte
 	r.ByteSlice(&extraData)
+	if os.Getenv("NC_SKIP_ITEM_NBT") != "" {
+		// 网易 InventoryContent 里的物品 NBTData 与标准 reader 不兼容（ReadTag 越界），
+		// 只需 StackNetworkID/ItemType/Count 时跳过 extraData 解析即可。
+		x.NBTData = nil
+		x.CanBePlacedOn = nil
+		x.CanBreak = nil
+		return
+	}
 
 	buf := bytes.NewBuffer(extraData)
 	bufReader := NewReader(buf, r.shieldID, r.limitsEnabled)
@@ -484,7 +493,7 @@ func (r *Reader) ItemInstance(i *ItemInstance) {
 // Item reads an ItemStack x from the underlying buffer.
 func (r *Reader) Item(x *ItemStack) {
 	r.Varint32(&x.NetworkID)
-	if x.NetworkID == 0 {
+	if x.NetworkID == 0 || x.NetworkID == -1 {
 		// The item was air, so there is no more data we should read for the item instance. After all, air
 		// items aren't really anything.
 		x.MetadataValue, x.Count, x.BlockRuntimeID = 0, 0, 0

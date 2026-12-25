@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // JoinOptions 进服序列的可选项
@@ -158,10 +159,55 @@ func JoinSequence(opt JoinOptions) []JoinMessage {
 	}
 
 	if opt.ExtraUIInit {
-		msgs = append(msgs, JoinMessage{
-			Name:  "ClientInitUIFinishedEventFromGac",
-			Value: []any{"ClientInitUIFinishedEventFromGac", []any{}, nil},
-		})
+		msgs = append(msgs,
+			JoinMessage{
+				Name:  "ClientInitUIFinishedEventFromGac",
+				Value: []any{[]byte("ClientInitUIFinishedEventFromGac"), []any{}, nil},
+			},
+			// 官方 1.21.130 抓包在 UI 初始化完成后紧接发 RequestOnePlayerUid，
+			// 参数为 EntityUniqueID 的十进制字节串（本地单人/租赁服常见 -4294967295）。
+			JoinMessage{
+				Name:  "RequestOnePlayerUid",
+				Value: []any{[]byte("RequestOnePlayerUid"), []any{[]byte(uid)}, nil},
+			},
+		)
+		// 官方客户端在 PlayerUiInit/ClientInitUIFinished/RequestOnePlayerUid 之后
+		// 还会同步注册并回调一组 UI 模块（抓包 spawn_c2s.bin record 27-57）。
+		// 格式：["r", [id, "Minecraft:模块:事件"], nil] 为订阅，
+		//       ["c", [id, payload], nil] 为客户端回调。
+		uiR := func(id int, name string) JoinMessage {
+			return JoinMessage{Name: "ui_r_" + strconv.Itoa(id), Value: []any{[]byte("r"), []any{id, []byte(name)}, nil}}
+		}
+		uiC := func(id int, payload any) JoinMessage {
+			return JoinMessage{Name: "ui_c_" + strconv.Itoa(id), Value: []any{[]byte("c"), []any{id, payload}, nil}}
+		}
+		uidB := []byte(uid)
+		msgs = append(msgs,
+			uiR(7, "Minecraft:pet:has_create_minimap_ui_event"),
+			uiC(7, map[string]any{"playerId": uidB, "is_pc": true}),
+			uiR(8, "Minecraft:pet:pet_skill_friend_player_join_world_finished"),
+			uiC(8, map[string]any{}),
+			uiR(9, "Minecraft:pet:request_get_current_gamemode_event"),
+			uiC(9, map[string]any{"playerId": uidB}),
+			uiR(10, "Minecraft:pet:request_update_convinient_state_from_client"),
+			uiC(10, map[string]any{"playerId": uidB, "value": true, "key": 4}),
+			uiR(11, "Minecraft:aiCommand:RequestCheatEnableEvent"),
+			uiC(11, map[string]any{"playerId": uidB}),
+			uiR(12, "Minecraft:achievement:PopWindwoInitFinished"),
+			uiC(12, uidB),
+			uiR(13, "Minecraft:ping:OnPing"),
+			uiC(13, map[string]any{"t": float64(time.Now().UnixMilli()) / 1000.0}),
+			uiR(14, "Minecraft:game:UpdateNetworkCondition"),
+			uiC(14, map[string]any{"start": time.Now().UnixMilli()}),
+			// vipEventSystem 初始状态回调（抓包 c[0..3]）
+			uiC(0, map[string]any{"playerId": uidB, "uuid": []byte("047303f0-db40-4c17-b637-b0da33b3c6c5"), "settings": map[any]any{1: true, 2: true}}),
+			uiC(1, map[string]any{"item": 0, "eid": uidB}),
+			uiC(2, map[string]any{"data": map[any]any{1: true, 2: true, 3: true, 4: true, 5: true, 7: true}, "pid": uidB, "uuid": []byte("047303f0-db40-4c17-b637-b0da33b3c6c5")}),
+			uiC(3, map[string]any{"curSkin": 0, "pid": uidB}),
+			uiR(15, "Minecraft:pet:reset_minimap_visible_event"),
+			uiC(15, map[string]any{"playerId": uidB, "state": false}),
+			uiC(4, map[string]any{"moving": false, "eid": uidB}),
+		)
 	}
 	return msgs
 }

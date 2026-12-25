@@ -236,6 +236,17 @@ func mpayPost(path string, form url.Values) (int, string, error) {
 }
 
 // LoginPassword 邮箱/手机号 + 密码登录
+// loginFailureError 把 mpay 登录失败响应里的 code / reason / verify_url
+// 组装成带分类的错误。
+//
+// code 1351 是「账号存在安全风险，请进行安全验证」，响应里带 verify_url
+// （登录安全验证页面，ticket 已嵌在地址里）——调用方要把它打印出来给用户。
+func loginFailureError(code int, reason, verifyURL string) *APIError {
+	ae := Classify(code, reason)
+	ae.VerifyURL = verifyURL
+	return ae
+}
+
 func LoginPassword(account, password string, dev Device) (*Accounts, error) {
 	if dev.DeviceID == "" {
 		dev = defaultDevice
@@ -259,9 +270,26 @@ func LoginPassword(account, password string, dev Device) (*Accounts, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseLoginPasswordResponse(txt, st, dev)
+}
+
+// parseLoginPasswordResponse 解析 mpay 密码登录响应。
+//
+// 成功时返回 Accounts；失败时返回带分类的 *APIError。
+// 命中风控时（HTTP 403 / code 1351）响应里带 verify_url ——
+// 官方客户端抓包（2026-12-18）里「登录安全验证」页面的地址就是它：
+//
+//	{"reason":"账号存在安全风险，请进行安全验证。","code":1351,
+//	 "verify_url":"https://service.mkey.163.com/mpay/page/assets/risk-reverify/?...&ticket=..."}
+//
+// 必须把它带给调用方打印出来，用户自己去浏览器完成验证。
+// 独立成函数是为了能用真实响应做回归测试。
+func parseLoginPasswordResponse(txt string, st int, dev Device) (*Accounts, error) {
 	var out struct {
-		User   map[string]any `json:"user"`
-		Reason string         `json:"reason"`
+		User      map[string]any `json:"user"`
+		Reason    string         `json:"reason"`
+		Code      int            `json:"code"`
+		VerifyURL string         `json:"verify_url"`
 	}
 	if err := json.Unmarshal([]byte(txt), &out); err != nil {
 		return nil, fmt.Errorf("登录响应解析失败 HTTP %d: %s", st, trunc(txt))
@@ -271,7 +299,7 @@ func LoginPassword(account, password string, dev Device) (*Accounts, error) {
 		if msg == "" {
 			msg = fmt.Sprintf("mpay 登录失败 HTTP %d", st)
 		}
-		return nil, Classify(0, msg)
+		return nil, loginFailureError(out.Code, msg, out.VerifyURL)
 	}
 	return &Accounts{
 		SDKUID:    str(out.User["id"]),

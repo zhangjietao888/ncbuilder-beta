@@ -92,6 +92,9 @@ type Dialer struct {
 	//
 	// 设置后必须同时保证 ClientData/IdentityData 与该链一致，否则签名对不上。
 	ChainData string
+	// RawConnectionRequest, when non-empty, is sent verbatim as Login.ConnectionRequest
+	// (captured official client chain + signed clientData JWT replay).
+	RawConnectionRequest []byte
 
 	// XBLToken should be used in place of TokenSource if the XBL token is already known, i.e through a different
 	// oauth source. This token is for with the https://multiplayer.minecraft.net relaying party.
@@ -309,7 +312,11 @@ func (d Dialer) DialContext(ctx context.Context, network, address string) (conn 
 	defaultClientData(address, conn.identityData.DisplayName, &conn.clientData)
 
 	var request []byte
-	if d.ChainData != "" {
+	if len(d.RawConnectionRequest) > 0 {
+		request = d.RawConnectionRequest
+		conn.identityData = d.IdentityData
+		conn.clientData = d.ClientData
+	} else if d.ChainData != "" {
 		// 提供链时强制走 Encode（不生成离线自签链）
 		setAndroidData(&conn.clientData)
 		request = login.Encode(chainData, conn.clientData, key, token, d.EnableLegacyAuth)

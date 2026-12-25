@@ -34,13 +34,13 @@ func TestModernizeBlock(t *testing.T) {
 	}{
 		// 台阶：名字要按材质拆，材质字段要消失
 		{"stone_block_slab", `["stone_slab_type": "sandstone", "top_slot_bit": 0]`,
-			`minecraft:sandstone_slab["top_slot_bit"=0]`},
+			`minecraft:sandstone_slab["minecraft:vertical_half"="bottom"]`},
 		{"double_stone_block_slab", `["stone_slab_type": "quartz"]`,
-			`minecraft:quartz_double_slab`},
+			`minecraft:quartz_double_slab["minecraft:vertical_half"="bottom"]`},
 		// 石砖
 		{"stonebrick", `["stone_brick_type": "mossy"]`, `minecraft:mossy_stone_bricks`},
 		// 石英
-		{"quartz_block", `["chisel_type": "lines"]`, `minecraft:quartz_pillar`},
+		{"quartz_block", `["chisel_type": "lines"]`, `minecraft:quartz_pillar["pillar_axis"="y"]`},
 		// light_block
 		{"light_block", `["block_light_level": 15]`, `minecraft:light_block_15`},
 		// 普通改名 + 状态保留
@@ -49,7 +49,7 @@ func TestModernizeBlock(t *testing.T) {
 		// 1.20/1.21 扁平化：类型状态被拆成独立方块名，状态本身要消失。
 		// 这几条以前期望「保留状态」，那个期望是错的 —— 服务端不认 old_log_type /
 		// stone_type 这些键，带上去 setblock 直接失败。
-		{"log", `["old_log_type": "oak"]`, `minecraft:oak_log`},
+		{"log", `["old_log_type": "oak"]`, `minecraft:oak_log["pillar_axis"="y"]`},
 		{"stone", `["stone_type": "stone"]`, `minecraft:stone`},
 		{"stone", `["stone_type": "granite"]`, `minecraft:granite`},
 		{"dirt", `["dirt_type": "normal"]`, `minecraft:dirt`},

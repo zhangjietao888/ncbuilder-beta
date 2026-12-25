@@ -248,7 +248,7 @@ func paletteName(v *Volume, idx int) string {
 	// 旧名 + 状态会被服务端判为不存在（实测 fill 直接 false）
 	if base, st := splitNameStates(n); base == "minecraft:light_block" || base == "light_block" {
 		if lvl, ok := lightLevelFromStates(st); ok {
-			return "minecraft:light_block_" + lvl
+			return "light_block_" + lvl
 		}
 	}
 
@@ -256,10 +256,10 @@ func paletteName(v *Volume, idx int) string {
 	// 命令里方块名和状态之间必须有空格，否则服务端把整串当方块名，状态被忽略。
 	if base, st := splitNameStates(n); st != "" {
 		if fixed, ok := javaStateToBedrock(base, st); ok {
-			return base + " " + fixed
+			return stripMinecraftNS(base + " " + fixed)
 		}
 		if strings.HasPrefix(st, `["`) {
-			return base + " " + st
+			return stripMinecraftNS(base + " " + st)
 		}
 	}
 
@@ -267,10 +267,23 @@ func paletteName(v *Volume, idx int) string {
 	if IsLegacyPlaceholder(n) {
 		var id, data int
 		if _, err := fmt.Sscanf(n, "legacy:%d:%d", &id, &data); err == nil {
-			return LegacyName(id, data)
+			return stripMinecraftNS(LegacyName(id, data))
 		}
 	}
-	return n
+	return stripMinecraftNS(n)
+}
+
+// stripMinecraftNS 去掉命令里方块规格的 minecraft: 命名空间——方块名和
+// 状态名都要去掉。
+//
+// 基岩版 /fill /setblock /give 三个命令里整个方块参数都不能带 minecraft:
+// 前缀：方块名要写实际名字（anvil、stone…），状态名同样用裸名
+// （["cardinal_direction"="west"]）。实测（2026-12-18，网易租赁服）：
+// 带 minecraft: 的铁砧 `setblock ... minecraft:anvil` 放不上；只去掉方块名
+// 前缀、状态键仍写 "minecraft:cardinal_direction" 也放不上。
+// 地铁指令区.bdx 里 24 个铁砧因此每次都判失败、自检缺失。
+func stripMinecraftNS(s string) string {
+	return strings.ReplaceAll(s, "minecraft:", "")
 }
 
 // SummarizeCommands 统计命令数与覆盖格数

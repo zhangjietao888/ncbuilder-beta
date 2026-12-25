@@ -230,7 +230,7 @@ func TestPutItemPlain(t *testing.T) {
 		t.Fatalf("PutItem 失败: %v", err)
 	}
 	// 必须用 give（replaceitem 不带 netID）
-	if missing := f.missingCommands("give @s minecraft:diamond_sword 1 0"); len(missing) > 0 {
+	if missing := f.missingCommands("give @s diamond_sword 1 0"); len(missing) > 0 {
 		t.Errorf("缺少命令：%v", missing)
 	}
 	reqs := f.stackRequests()
@@ -277,18 +277,20 @@ func TestPutItemWithEnchantAndRename(t *testing.T) {
 	}) == 0 {
 		t.Error("没有放置临时铁砧")
 	}
-	// (3) 请求序列：Take(->铁砧输入) / Craft+Consume+Place(->背包) / Place(->容器)
+	// (3) 官方新版请求序列：Place(背包->铁砧输入) / Craft+Consume+Place(->背包) / Place(->容器)
 	reqs := f.stackRequests()
 	if len(reqs) != 3 {
 		t.Fatalf("ItemStackRequest 条数 = %d，应为 3：%v", len(reqs), actionSummary(reqs))
 	}
-	if got := plainActions(reqs[0]); len(got) != 1 || got[0] != "take" {
-		t.Errorf("#1 动作 = %v，应为 [take]", got)
+	if got := plainActions(reqs[0]); len(got) != 1 || got[0] != "place" {
+		t.Errorf("#1 动作 = %v，应为 [place]", got)
 	}
-	take := reqs[0].Actions[0].(*protocol.TakeStackRequestAction)
-	if take.Destination.Container.ContainerID != contAnvilInput || take.Destination.Slot != anvilInputSlot {
-		t.Errorf("#1 目的槽 = %d/%d，应为 0/1（铁砧输入）",
-			take.Destination.Container.ContainerID, take.Destination.Slot)
+	placeIn := reqs[0].Actions[0].(*protocol.PlaceStackRequestAction)
+	if placeIn.Source.Container.ContainerID != 29 ||
+		placeIn.Destination.Container.ContainerID != contAnvilInput || placeIn.Destination.Slot != anvilInputSlot {
+		t.Errorf("#1 槽位不对：源=%d/%d 目标=%d/%d，应为背包槽 -> 铁砧输入 0/1",
+			placeIn.Source.Container.ContainerID, placeIn.Source.Slot,
+			placeIn.Destination.Container.ContainerID, placeIn.Destination.Slot)
 	}
 	if got := plainActions(reqs[1]); strings.Join(got, ",") != "craft_optional,consume,place" {
 		t.Errorf("#2 动作 = %v，应为 [craft_optional consume place]", got)

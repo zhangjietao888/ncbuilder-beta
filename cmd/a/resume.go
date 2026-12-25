@@ -448,19 +448,10 @@ func (a *App) cmdReload1(args []string) error {
 		a.learnedCap = cp.Rate
 		fmt.Printf("  服务端上限（来自断点）：%.0f 块/秒\n", cp.Rate)
 	}
-	// 只有在断点没记（老版本写的）时才兜底 load1，或者显式 NC_RELOAD_ALGO 覆盖
-	algo := cp.Algo
-	algoFrom := "断点"
-	if algo == "" {
-		// 断点没记算法 = 旧版 load（importer）写的，只有它不写 Algo。
-		// 以前这里兜底成 load1，结果旧算法的断点被拿去跑新的盲发算法，
-		// 续完之后日志报完成、导出却一个方块都没有。
-		algo = "load"
-		algoFrom = "断点未记，按旧算法"
-	}
-	if v := os.Getenv("NC_RELOAD_ALGO"); v != "" {
-		algo, algoFrom = v, "NC_RELOAD_ALGO 覆盖"
-	}
+	// 旧 load 算法已删除：无论断点里写的是 load、空值还是 load1，
+	// reload1/补导都统一使用 load1（中线切 64x64、Y 整列、并发发送）。
+	algo := "load1"
+	algoFrom := "统一使用 load1"
 
 	// 切片源（大 .schematic 走流式：解压到临时文件后按片读，内存不随文件增长）
 	src, err := building.OpenTileSource(cp.File)
@@ -564,14 +555,7 @@ func (a *App) cmdReload1(args []string) error {
 				continue
 			}
 		}
-		var runErr error
-		if algo == "load" {
-			fmt.Println("  -> 调度 runLoad（旧算法：16x20 任务 + 每任务传送）")
-			runErr = a.runLoad(cp.File, cp.Origin)
-		} else {
-			fmt.Println("  -> 调度 runLoad1（中线切 64x64、Y 整列、按方块种类并发）")
-			runErr = a.runLoad1From(cp.File, cp.Origin, true, startAttempt, src)
-		}
+		runErr := a.runLoad1From(cp.File, cp.Origin, true, startAttempt, src)
 		if runErr == nil {
 			clearCheckpoint()
 			clearTileProgress(key)

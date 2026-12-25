@@ -89,6 +89,22 @@ func javaStateToBedrock(name, states string) (string, bool) {
 			return `["torch_facing_direction"="` + facing + `"]`, true
 		}
 		return states, false
+
+	case "anvil":
+		// Bedrock 1.20.30 起铁砧的旧状态 direction（0..3）改名为
+		// minecraft:cardinal_direction（字符串）：
+		//   0=south 1=west 2=north 3=east
+		// 旧写法 ["direction"=1] 会被服务端判为非法状态，setblock 直接
+		// executeResult=false，整批 24 个铁砧都放不下去（2026-12-18 实测）。
+		m := map[string]string{"0": "south", "1": "west", "2": "north", "3": "east"}
+		if d, ok := kv["direction"]; ok {
+			if dir, ok := m[d]; ok {
+				// 命令里状态名同样不能带 minecraft: 前缀（fill/setblock/give
+				// 三个命令都不接受），用裸名 cardinal_direction。
+				return `["cardinal_direction"="` + dir + `"]`, true
+			}
+		}
+		return states, false
 	}
 	return states, false
 }
@@ -165,10 +181,20 @@ func IsAttached(name string) bool {
 		"carpet", "moss_carpet", "pale_moss_carpet":
 		return true
 	}
+	// 重力方块：底下还没铺好支撑就会立刻掉下去（或被之后铺的支撑方块覆盖掉）。
+	// 2026-12-18 实测：地铁指令区.bdx 的 24 个铁砧全部缺失——工人们并发生成
+	// 各组命令，铁砧组（y=2）可能先于 y=1 的 light_blue_concrete 组执行，
+	// 掉落后再被混凝土填掉。必须和依附型方块一样放到第二趟。
+	switch base {
+	case "anvil", "chipped_anvil", "damaged_anvil", "deprecated_anvil",
+		"sand", "red_sand", "gravel", "dragon_egg", "suspicious_sand", "suspicious_gravel":
+		return true
+	}
 	// 后缀匹配
 	for _, suf := range []string{
 		"_sign", "_button", "_torch", "_banner", "_door", "_carpet",
 		"_pressure_plate", "_trapdoor", "_wall_sign", "_hanging_sign",
+		"_concrete_powder",
 	} {
 		if strings.HasSuffix(base, suf) {
 			return true
