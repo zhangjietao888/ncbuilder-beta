@@ -7,19 +7,24 @@ package main
 // load，只有上一栋（包含 NBT 补写）完全返回后才开始下一栋。
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"nc/internal/naccount"
 )
 
 type batchJob struct {
-	Args  []string
-	Label string
+	Args   []string `json:"args"`
+	Label  string   `json:"label"`
+	Resume bool     `json:"resume,omitempty"` // 仅崩溃/退出恢复后的当前栋：先尝试 reload1 原断点
 }
 
 var (
@@ -31,12 +36,104 @@ var (
 	batchOK      int
 	batchFail    int
 	batchModal   atomic.Bool
+	batchCurrent *batchJob
+	batchServer  string
+	// batchSilentDrop 仅由看门狗在“批量任务执行中、服务器静默超时”时置真。
+	// 它是落盘自动续导的唯一原因标记；stop/正常完成会清除整个恢复现场。
+	batchSilentDrop bool
 )
 
-// parseBatchJobLine 接受与 load 相同的参数，前面的 load/load1 可省略。
+const batchStateVersion = 1
+
+type persistedBatchState struct {
+	Version             int        `json:"version"`
+	Server              string     `json:"server"`
+	Total               int        `json:"total"`
+	Done                int        `json:"done"`
+	OK                  int        `json:"ok"`
+	Failed              int        `json:"failed"`
+	Current             *batchJob  `json:"current,omitempty"`
+	Queue               []batchJob `json:"queue"`
+	InterruptedBySilent bool       `json:"interrupted_by_server_silence"`
+	SavedAt             time.Time  `json:"saved_at"`
+}
+
+func batchStateFile() string {
+	return filepath.Join(naccount.ConfigDir(), "batch_resume.json")
+}
+
+// saveBatchStateLocked 必须在持有 batchMu 时调用。只在批次运行中写；
+// 只含文件、坐标、标签和技术统计，不含账号密码或 token。原子替换避免半份 JSON。
+func saveBatchStateLocked() {
+	if !batchRunning {
+		return
+	}
+	st := persistedBatchState{
+		Version: batchStateVersion, Server: batchServer,
+		Total: batchTotal, Done: batchDone, OK: batchOK, Failed: batchFail,
+		Queue: append([]batchJob(nil), batchQueue...), InterruptedBySilent: batchSilentDrop, SavedAt: time.Now(),
+	}
+	if batchCurrent != nil {
+		c := *batchCurrent
+		c.Args = append([]string(nil), c.Args...)
+		st.Current = &c
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		devLogf("BATCH_STATE", "ERROR encode err=%v", err)
+		return
+	}
+	path := batchStateFile()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		devLogf("BATCH_STATE", "ERROR mkdir err=%v", err)
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		devLogf("BATCH_STATE", "ERROR write err=%v", err)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		devLogf("BATCH_STATE", "ERROR rename err=%v", err)
+	}
+}
+
+func clearBatchDiskState() {
+	if err := os.Remove(batchStateFile()); err != nil && !os.IsNotExist(err) {
+		devLogf("BATCH_STATE", "ERROR remove err=%v", err)
+	}
+}
+
+// hasPendingSilentBatchRecovery 供启动询问阶段判断：是否应跳过普通的单栋续导询问，
+// 改由进服后的 restoreSilentInterruptedBatch 自动接管完整队列。
+func hasPendingSilentBatchRecovery() bool {
+	data, err := os.ReadFile(batchStateFile())
+	if err != nil {
+		return false
+	}
+	var st persistedBatchState
+	return json.Unmarshal(data, &st) == nil && st.Version == batchStateVersion &&
+		st.InterruptedBySilent && st.Total > 0 && (st.Current != nil || len(st.Queue) > 0)
+}
+
+// markBatchSilentDisconnect 由看门狗调用：只标记正在执行的批次。
+// 停止后的空闲连接静默、单栋导入静默都不写这个标记。
+func markBatchSilentDisconnect() bool {
+	batchMu.Lock()
+	defer batchMu.Unlock()
+	if !batchRunning || !importRunning() {
+		return false
+	}
+	batchSilentDrop = true
+	saveBatchStateLocked()
+	devLogf("BATCH_STATE", "INTERRUPTED_BY_SILENT_DISCONNECT current=%v", batchCurrent != nil)
+	return true
+}
+
+// parseBatchJobLine 接受与 load 相同的参数，前面的 load 可省略（已移除的 load1 别名不接受）。
 func parseBatchJobLine(line string) (batchJob, error) {
 	fields := splitArgs(strings.TrimSpace(line))
-	if len(fields) > 0 && (strings.EqualFold(fields[0], "load") || strings.EqualFold(fields[0], "load1")) {
+	if len(fields) > 0 && strings.EqualFold(fields[0], "load") {
 		fields = fields[1:]
 	}
 	if len(fields) == 0 {
@@ -96,6 +193,9 @@ func batchEnqueue(j batchJob) (int, int) {
 	defer batchMu.Unlock()
 	batchQueue = append(batchQueue, j)
 	batchTotal++
+	if batchRunning {
+		saveBatchStateLocked()
+	}
 	return len(batchQueue), batchTotal
 }
 
@@ -108,6 +208,7 @@ func batchClearPending() int {
 		batchTotal, batchDone, batchOK, batchFail = 0, 0, 0, 0
 	} else {
 		batchTotal -= n
+		saveBatchStateLocked()
 	}
 	return n
 }
@@ -229,6 +330,10 @@ func startBatchDispatcher(a *App) {
 		return
 	}
 	batchRunning = true
+	batchServer = a.serverCode
+	batchCurrent = nil
+	batchSilentDrop = false
+	saveBatchStateLocked()
 	batchMu.Unlock()
 	go a.runBatchQueue()
 }
@@ -244,6 +349,69 @@ func runBatchOne(a *App, args []string) (err error) {
 	return a.cmdLoad1Policy(args, true)
 }
 
+// runBatchResumeOne 恢复在途批次时优先沿用当前栋的 checkpoint（同一份已导片进度），
+// 而不是把当前栋当作新 load 从头清空。若磁盘断点不可用，调用方回退到保存的 Args。
+func runBatchResumeOne(a *App, args []string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("批量恢复当前栋异常 panic: %v", r)
+			devLogf("BATCH", "PANIC err=%v stack=%s", err, string(debug.Stack()))
+		}
+	}()
+	cp := loadCheckpoint()
+	if cp == nil || len(args) == 0 || filepath.Clean(cp.File) != filepath.Clean(args[0]) {
+		return fmt.Errorf("保存的断点不属于当前恢复建筑")
+	}
+	return a.cmdReload1(nil)
+}
+
+// restoreSilentInterruptedBatch 只在新进程进服后调用。
+// 必须同时满足：批次仍在执行、看门狗记录了服务器静默断开、服务器一致、队列非空。
+// 用户 stop、正常完成、普通退出、单栋导入、普通重连都不触发。
+func (a *App) restoreSilentInterruptedBatch() bool {
+	path := batchStateFile()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var st persistedBatchState
+	if json.Unmarshal(data, &st) != nil || st.Version != batchStateVersion {
+		return false
+	}
+	if !st.InterruptedBySilent || st.Total <= 0 || (st.Current == nil && len(st.Queue) == 0) {
+		return false
+	}
+	if st.Server != "" && a.serverCode != "" && st.Server != a.serverCode {
+		devLogf("BATCH_STATE", "SKIP_RESTORE server_mismatch saved=%s current=%s", st.Server, a.serverCode)
+		return false
+	}
+	jobs := make([]batchJob, 0, len(st.Queue)+1)
+	if st.Current != nil {
+		cur := *st.Current
+		cur.Args = append([]string(nil), cur.Args...)
+		cur.Resume = true
+		jobs = append(jobs, cur)
+	}
+	jobs = append(jobs, st.Queue...)
+	batchMu.Lock()
+	if batchRunning || len(batchQueue) > 0 {
+		batchMu.Unlock()
+		return false
+	}
+	batchQueue = jobs
+	batchRunning = true
+	batchTotal, batchDone, batchOK, batchFail = st.Total, st.Done, st.OK, st.Failed
+	batchServer = st.Server
+	batchCurrent = nil
+	batchSilentDrop = true
+	batchMu.Unlock()
+	fmt.Printf("\n  [批量恢复] 上次是服务器静默断开时仍在执行的批量任务：已完成 %d/%d（成功 %d，异常 %d），剩余 %d 栋；自动继续导入，当前建筑沿用断点。\n",
+		st.Done, st.Total, st.OK, st.Failed, len(jobs))
+	devLogf("BATCH_STATE", "RESTORE silent_disconnect total=%d done=%d ok=%d failed=%d remaining=%d", st.Total, st.Done, st.OK, st.Failed, len(jobs))
+	go a.runBatchQueue()
+	return true
+}
+
 func (a *App) runBatchQueue() {
 	// 对话框关闭前不抢进度行；当前若已有单栋导入也等它真正结束。
 	for batchModal.Load() || importRunning() || a.busy.Load() {
@@ -252,7 +420,9 @@ func (a *App) runBatchQueue() {
 	if !beginTask("批量导入") {
 		batchMu.Lock()
 		batchRunning = false
+		batchCurrent = nil
 		batchMu.Unlock()
+		clearBatchDiskState()
 		return
 	}
 	defer endTask()
@@ -271,17 +441,31 @@ func (a *App) runBatchQueue() {
 			// 本轮统计已输出完毕，清零；同一个 nc 下一次打开 batch 时从 #1 重新计数。
 			batchTotal, batchDone, batchOK, batchFail = 0, 0, 0, 0
 			batchMu.Unlock()
+			clearBatchDiskState()
 			_ = running
 			fmt.Printf("  [批量] 队列完成：共 %d 个，成功 %d，异常 %d\n", done, ok, fail)
 			return
 		}
 		job := batchQueue[0]
 		batchQueue = batchQueue[1:]
+		current := job
+		batchCurrent = &current
+		saveBatchStateLocked()
 		batchMu.Unlock()
 		fmt.Printf("\n  [批量] (%d/%d) 开始：%s\n", done+1, total, job.Label)
 		devLogf("BATCH", "START index=%d/%d job=%q args=%q", done+1, total, job.Label, job.Args)
 		a.resumePending.Store(false)
-		err := runBatchOne(a, job.Args)
+		var err error
+		if job.Resume {
+			fmt.Println("  [批量恢复] 检测到服务器静默断开的在途批次，先续导当前建筑断点...")
+			err = runBatchResumeOne(a, job.Args)
+			if err != nil && !isCancelled(err) {
+				fmt.Printf("  [批量恢复] 当前断点无法直接续导（%v），改按保存的参数重新导入本栋。\n", err)
+				err = runBatchOne(a, job.Args)
+			}
+		} else {
+			err = runBatchOne(a, job.Args)
+		}
 		if err != nil && isCancelled(err) {
 			batchMu.Lock()
 			left := len(batchQueue)
@@ -289,20 +473,27 @@ func (a *App) runBatchQueue() {
 			// stop 是取消整批：不把剩余队列计作未来任务；清空本轮状态，避免
 			// 同一进程下一次 batch 的累计计划/已完成继承已取消的旧批次。
 			batchTotal, batchDone, batchOK, batchFail = 0, 0, 0, 0
+			batchCurrent = nil
+			batchSilentDrop = false
 			batchMu.Unlock()
+			clearBatchDiskState()
 			devLogf("BATCH", "CANCELLED index=%d/%d job=%q pending_skipped=%d", done+1, total, job.Label, left)
 			fmt.Println("  [批量] 已停止，剩余任务不再执行。")
 			return
 		}
 		batchMu.Lock()
 		batchDone++
+		batchCurrent = nil
 		if err == nil {
 			batchOK++
+			batchSilentDrop = false
+			saveBatchStateLocked()
 			batchMu.Unlock()
 			devLogf("BATCH", "OK index=%d/%d job=%q", done+1, total, job.Label)
 			fmt.Printf("  [批量] 成功：%s\n", job.Label)
 		} else {
 			batchFail++
+			saveBatchStateLocked()
 			batchMu.Unlock()
 			devLogf("BATCH", "ERROR_SKIP index=%d/%d job=%q err=%v", done+1, total, job.Label, err)
 			fmt.Printf("  [批量] 异常：%s —— %v；继续下一条\n", job.Label, err)

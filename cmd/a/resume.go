@@ -44,7 +44,8 @@ type importCheckpoint struct {
 	Total int `json:"total"`
 	// Done32 已完整导完的 32x32 区块（键 "x,z"，世界坐标对齐到 32）
 	Done32 []string `json:"done32,omitempty"`
-	// Algo 这条任务用的是哪套算法："load"（旧：16x20 任务+传送）/"load1"（中线切 64x64+按种类并发）
+	// Algo 历史兼容标识：旧存档可能为 "load"/""/"load1"；公开入口已统一为 load/标准导入。
+	// 保留字段用于读取旧断点，不再表示可切换两套公开算法。
 	Algo string `json:"algo,omitempty"`
 	// Tiles 片总数（算法不同切法不同，续导时按这个校验）
 	Tiles int `json:"tiles,omitempty"`
@@ -55,6 +56,14 @@ type importCheckpoint struct {
 	// PrefillOff 本次导入是否跳过每片的 stone→air 预清空。
 	// 缺省 false 兼容旧断点：旧任务继续按原行为执行预清空。
 	PrefillOff bool `json:"prefill_off,omitempty"`
+	// 以下字段仅在批量队列执行期间保存，用于启动时准确区分“批量的当前一栋”与单栋导入。
+	// 批量队列本身仍只在内存中；旧断点缺省 false，按普通单栋续导提示。
+	InBatch      bool `json:"in_batch,omitempty"`
+	BatchTotal   int  `json:"batch_total,omitempty"`
+	BatchDone    int  `json:"batch_done,omitempty"`
+	BatchOK      int  `json:"batch_ok,omitempty"`
+	BatchFailed  int  `json:"batch_failed,omitempty"`
+	BatchPending int  `json:"batch_pending,omitempty"`
 	// UpdatedAt 最后更新时间
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -66,6 +75,13 @@ func checkpointPath() string {
 
 // saveCheckpoint 落盘
 func saveCheckpoint(cp importCheckpoint) {
+	// 断点可能由批量中的某一栋写入：同时记下当时批次的快照，
+	// 让下次启动不再把这一栋误显示成完整的单栋“上次任务”。
+	if running, total, done, ok, failed, pending := batchSnapshot(); running && total > 0 {
+		cp.InBatch = true
+		cp.BatchTotal, cp.BatchDone, cp.BatchOK = total, done, ok
+		cp.BatchFailed, cp.BatchPending = failed, pending
+	}
 	cp.UpdatedAt = time.Now()
 	raw, err := json.MarshalIndent(cp, "", "  ")
 	if err != nil {
@@ -435,14 +451,14 @@ func (a *App) cmdReload1(args []string) error {
 	}
 	cp := loadCheckpoint()
 	if ok, why := checkpointUsable(cp, a.serverCode); !ok {
-		return fmt.Errorf("不能续导：%s（换服/换任务请用 load1 重新起一份）", why)
+		return fmt.Errorf("不能续导：%s（换服/换任务请用 load 重新起一份）", why)
 	} else if why != "" {
 		fmt.Printf("  %s\n", why)
 	}
 	if _, err := os.Stat(cp.File); err != nil {
 		return fmt.Errorf("断点里记的文件不在了：%s", cp.File)
 	}
-	// 默认走新算法（load1）；断点里记的 algo 是什么就用什么
+	// 公开入口统一为标准导入；旧断点里的 algo 仅作为兼容标识读取
 	// 速度：命令行给了就用命令行的；没给则按服务器延迟自适应。
 	// 断点里存的 rate 是旧版本写死的 18000，不能再继承 -- 否则 reload1 会绕过
 	// 自适应、继续按固定速率猛灌，然后被服务端掐断（实测每轮只能推进十来片）。
@@ -452,9 +468,8 @@ func (a *App) cmdReload1(args []string) error {
 		fmt.Printf("  服务端上限（来自断点）：%.0f 块/秒\n", cp.Rate)
 	}
 	// 旧 load 算法已删除：无论断点里写的是 load、空值还是 load1，
-	// reload1/补导都统一使用 load1（中线切 64x64、Y 整列、并发发送）。
+	// reload1/补导都统一使用标准导入实现（内部沿用 cmdLoad1 名称）。
 	algo := "load1"
-	algoFrom := "统一使用 load1"
 
 	// 切片源（大 .schematic 走流式：解压到临时文件后按片读，内存不随文件增长）
 	src, err := building.OpenTileSource(cp.File)
@@ -498,7 +513,7 @@ func (a *App) cmdReload1(args []string) error {
 			botDone+1, botMaxBackfill())
 	}
 
-	fmt.Printf("  (restart) 续导 %s（算法 %s，来自%s）\n", baseName(cp.File), algo, algoFrom)
+	fmt.Printf("  (restart) 续导 %s（标准导入）\n", baseName(cp.File))
 	fmt.Printf("    落点 %v   共 %d 片\n", cp.Origin, total)
 	fmt.Printf("    (1) 片计数器      %d/%d 片\n", counter, total)
 	fmt.Printf("    (2) 断点片号      %d/%d 片\n", cpDone, total)
@@ -598,7 +613,7 @@ func shouldAutoResume(pending bool, cp *importCheckpoint, curServer string) bool
 //	断点没记服务器     -> 允许，但提示一句（老版本写的断点）
 func checkpointUsable(cp *importCheckpoint, curServer string) (bool, string) {
 	if cp == nil || cp.File == "" {
-		return false, "当前没有导入任务在身（断点是空的，先 load1 起一份）"
+		return false, "当前没有导入任务在身（断点是空的，先 load 起一份）"
 	}
 	if cp.Server == "" {
 		return true, "断点里没记服务器，按当前服处理"

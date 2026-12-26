@@ -1,18 +1,18 @@
 package main
 
-// load1：新的导入算法。
+// 标准导入实现（`load` 命令；load1 仅保留为内部实现名、环境变量前缀和旧断点兼容键）。
 //
-//	load1 <文件> [set] <x> <y> <z>
+//	load <文件> [set] <x> <y> <z> [速度] [--prefill=on|off]
 //
-// 和旧 load 的区别：
+// 统一的导入流程（旧 load / load1 两套公开入口已合并，只保留 load）：
 //  1. 切块用中线切（XZ 对半切到 ≤64），Y 一刀不切，整列一次构建；
 //  2. 每片按方块种类分组：同种方块压成一串 fill 连续发包，
 //     不同种类之间并发下发（NC_LOAD1_WORKERS 控制并发数，默认 8）；
 //  3. 优先级：普通方块先、依附型方块后；同阶段内按该种类在片内的最低 Y
 //     从下往上。
 //
-// 断点：按片记在 import_tiles.json 里，键是「绝对路径|load1」，
-// 和旧算法互不干扰；重新 load1 同一文件会从没导完的片继续。
+// 断点：按片记在 import_tiles.json 里，键是「绝对路径|load1」，这是兼容历史
+// 存档的内部格式，不代表还有 load1 公开命令。重发 load 是新任务；续导用 reload1。
 
 import (
 	"context"
@@ -45,9 +45,9 @@ var load1Tile = func() int {
 
 // parseLoadTail 从命令行末尾解析 [set] <x> <y> <z> [速度]。
 //
-//	load1 a.schem 764345 -60 -872435            -> 坐标，速度走默认
-//	load1 a.schem 764345 -60 -872435 12000      -> 坐标 + 本次导入速度（块/秒）
-//	load1 a.schem set 764345 -60 -872435 12000  -> 同上，set 可省
+//	load a.schem 764345 -60 -872435            -> 坐标，速度走默认
+//	load a.schem 764345 -60 -872435 12000      -> 坐标 + 本次导入速度（块/秒）
+//	load a.schem set 764345 -60 -872435 12000  -> 同上，set 可省
 //
 // 速度是"坐标后面再空一格的那个数字"，用同一个空格分隔即可。
 func parseLoadTail(args []string) (rest []string, origin [3]int, speed float64, hasOrigin bool) {
@@ -123,7 +123,7 @@ func (a *App) cmdLoad1(args []string) error {
 // 只有文件/格式/凭据缺失这类永久错误才返回给队列跳过。用户 stop 仍立即取消。
 func (a *App) cmdLoad1Policy(args []string, persistent bool) error {
 	if len(args) < 1 {
-		return fmt.Errorf("用法：load1 <文件> [set] <x> <y> <z> [速度] [--prefill=on|off]")
+		return fmt.Errorf("用法：load <文件> [set] <x> <y> <z> [速度] [--prefill=on|off]")
 	}
 	var opt loadInlineOptions
 	var err error
@@ -168,7 +168,7 @@ func (a *App) cmdLoad1Policy(args []string, persistent bool) error {
 			if backoff > 5*time.Minute {
 				backoff = 5 * time.Minute
 			}
-			load1Info("  ... load1 第 %d 次尝试：先等 %v 再重连\n", attempt, backoff)
+			load1Info("  ... 导入第 %d 次尝试：先等 %v 再重连\n", attempt, backoff)
 			if sleepCancelable(backoff) {
 				a.resumePending.Store(false)
 				a.info("\n  已按 stop 中止（等待重连时被取消）\n")
@@ -212,15 +212,15 @@ func (a *App) cmdLoad1Policy(args []string, persistent bool) error {
 			fmt.Printf("\n  [批量] 当前建筑不跳过：连接异常，自动重连后续导（第 %d 次重试）：%v\n", attempt, err)
 			devLogf("BATCH_RETRY", "job=%q attempt=%d keep_current=true err=%v", path, attempt, err)
 		}
-		load1Info("  load1 中途被打断：%v\n", err)
+		load1Info("  导入中途被打断：%v\n", err)
 		if !persistent && attempt >= 10 {
 			break
 		}
 	}
-	return fmt.Errorf("load1 重试次数用完（断点还在，重发 load1 会接着导）：%v", lastErr)
+	return fmt.Errorf("load 重试次数用完（断点还在，重发 load 会接着导）：%v", lastErr)
 }
 
-// runLoad1 新算法主流程：中线切 -> 逐片按种类并发下发
+// runLoad1 标准导入主流程：中线切 -> 逐片按种类并发下发 -> 方块实体 NBT 补写
 func (a *App) runLoad1(path string, origin [3]int, resume bool) error {
 	return a.runLoad1From(path, origin, resume, -1, nil)
 }
@@ -432,7 +432,7 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		}
 	}
 
-	// 断点：记下算法、片总数、当前片、速度，reload1 靠它决定用哪套算法和哪个速度续导
+	// 断点：记下兼容算法标识、片总数、当前片、速度与预清空选择；reload1 统一按标准导入续导
 	saveCheckpoint(importCheckpoint{
 		File:       absPath,
 		Origin:     origin,
@@ -461,7 +461,7 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 	var mu sync.Mutex
 	start := time.Now()
 
-	// 游戏内进度（actionbar）+ 终端进度条，和旧算法同一套。
+	// 游戏内进度（actionbar）+ 终端进度条。
 	// 续导时把已完成片折算成起始量，进度条才不会从头开始。
 	base := int64(0)
 	if done > 0 && len(rects) > 0 {
@@ -819,7 +819,7 @@ func nonNeg(f float64) float64 {
 
 // resolveMaxRate 决定本次导入的速度上限。
 //
-//	命令参数（load1 ... <速度>）给了就以它为准，**不再受 18000 的默认限制**，
+//	命令参数（load ... <速度>）给了就以它为准，**不再受 18000 的默认限制**，
 //	但实际速度不会超过这个数字；没给才看 NC_LOAD1_MAX_RATE，再没给就 18000。
 //	返回 0 表示完全不限速。
 func resolveMaxRate(override float64) (float64, string) {
@@ -835,10 +835,10 @@ func resolveMaxRate(override float64) (float64, string) {
 }
 
 // resumeStart 决定从第几片开始：
-//   - load1（resume=false）永远是 0，即新任务从第 1 片开始；
+//   - load/load1 内部实现 resume=false 永远是 0，即新任务从第 1 片开始；
 //   - reload1（resume=true）才用存档里的片数。
 //
-// 这条区分是必须的：同一个文件、同一个坐标再发一次 load1 应该是"重导一遍"，
+// 这条区分是必须的：同一个文件、同一个坐标再发一次 load 应该是"重导一遍"，
 // 不是"接着上次导"。
 func resumeStart(resume bool, stored int) int {
 	if !resume || stored < 0 {
@@ -888,7 +888,7 @@ func cellSum(gs []building.TypeGroup) int {
 	return n
 }
 
-// load1Log 追加一行到 %APPDATA%\a\load1.log。
+// load1Log 追加一行到兼容路径 %APPDATA%\a\load1.log（日志文件名沿用历史格式）。
 // 进度条每秒刷屏，出错的提示很容易被顶掉，所以单独落盘。
 func load1Log(f string, args ...any) {
 	p := filepath.Join(naccount.ConfigDir(), "load1.log")

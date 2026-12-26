@@ -443,6 +443,14 @@ joined:
 
 	a.startMemStats()
 	a.startWatchdog()
+	// 仅恢复“看门狗确认批量执行中被服务器静默断开”的落盘在途批次。
+	// 用户 stop、正常完成、单栋导入、普通退出都没有该原因标记，不会自动开始。
+	batchRecovered := a.restoreSilentInterruptedBatch()
+	if batchRecovered {
+		// 恢复队列已接管当前栋，不再让旧的单栋启动续导同时启动第二份任务。
+		a.pendingResume = nil
+		a.resumeConfirmed = false
+	}
 	// 启动时选了"使用上次设置"：默认**不**自动续导（手滑进来就被导入很烦），
 	// 只提示有断点；要自动续导请加 -auto-resume。
 	// 续导的两个来源：
@@ -457,11 +465,11 @@ joined:
 		fmt.Println("    需要继续时输入 reload1；不想续导可忽略，本次不会自动导入。")
 		a.pendingResume = nil
 	}
-	if a.pendingResume != nil && a.resumeConfirmed && !a.autoResume {
+	if !batchRecovered && a.pendingResume != nil && a.resumeConfirmed && !a.autoResume {
 		fmt.Println()
 		fmt.Println("  (启动时已确认) 自动续导上次的导入任务...")
 	}
-	if a.pendingResume != nil {
+	if !batchRecovered && a.pendingResume != nil {
 		fmt.Println()
 		fmt.Println("  (-auto-resume) 自动续导上次的导入任务...")
 		// 同样放后台：同步跑会把主线程和看门狗一起占住，只有导入结束才回到 REPL。
@@ -619,7 +627,7 @@ func (a *App) ensureServer() error {
 // isReplCommandWord 判断输入是不是显然的 REPL 命令词而不是租赁服密码。
 func isReplCommandWord(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "quit", "exit", "stop", "status", "help", "load", "load1", "reload", "reload1", "sleep", "pos", "anvilmint", "batch":
+	case "quit", "exit", "stop", "status", "help", "load", "reload", "reload1", "sleep", "pos", "anvilmint", "batch":
 		return true
 	}
 	return false
@@ -1025,6 +1033,9 @@ func (a *App) startWatchdog() {
 					fmt.Printf("     标记断开，让导入退出并保存断点，随后自动重连续导\n")
 					fmt.Printf("  ==============================================\n")
 					c.MarkDead()
+					if markBatchSilentDisconnect() {
+						fmt.Println("  [批量恢复] 已记录：批量执行中因服务器静默断开；重连成功后将自动续导当前栋。")
+					}
 				}
 				continue
 			}
@@ -1042,6 +1053,11 @@ func (a *App) startWatchdog() {
 			// 两边各连一次会在几秒内连续握手两次，服务端直接限流（握手 60s 超时），
 			// 恢复反而更慢。
 			if importRunning() {
+				// busy 可能在任务间极短空档或重试收尾时暂时为 false，但批量仍在执行。
+				// 只有连接尚未标记 dead、却已静默超时，才补记为“服务器静默断开”。
+				if !dead && idle >= 60*time.Second && markBatchSilentDisconnect() {
+					fmt.Println("  [批量恢复] 已记录：批量执行中因服务器静默断开；重连成功后将自动续导当前栋。")
+				}
 				continue
 			}
 			fmt.Printf("\a\n  ==============================================\n")
@@ -1184,9 +1200,9 @@ func (a *App) repl() {
 						raw, a.conn.CmdEcho()-before, a.conn.CmdFail()-bf)
 				}
 			}
-		case "load", "load1":
-			// 旧 load/16x8x16 实验算法已删除；load 与 load1 现在都调用
-			// 中线切 64x64、Y 整列、按方块种类并发的 load1 实现。
+		case "load":
+			// 旧 load/16x8x16 实验算法已删除；唯一公开入口 load 调用标准导入实现
+			// （内部函数保留历史名 cmdLoad1/runLoad1）。load1 公开别名已移除。
 			args := append([]string(nil), fields[1:]...)
 			a.startImport("load1 "+strings.Join(args, " "), func() error { return a.cmdLoad1(args) })
 		case "stop", "停止":
@@ -1194,7 +1210,7 @@ func (a *App) repl() {
 			a.stopImport()
 		case "reload1", "续导":
 			// 读磁盘断点，把上一份任务接着导完（不重头来）。
-			// 和 load/load1 一样放后台：否则 REPL 被占住（stop 打不进去），
+			// 和 load 一样放后台：否则 REPL 被占住（stop 打不进去），
 			// 也挡不住另一个后台导入同时跑（两份任务会互相覆盖断点）。
 			args := append([]string(nil), fields[1:]...)
 			a.startImport("reload1 "+strings.Join(args, " "), func() error { return a.cmdReload1(args) })
@@ -1675,8 +1691,8 @@ func (a *App) printStatus() {
 	// 断点与进度文件位置。
 	// 用户想清理续导进度、或者确认「任务到底记没记住」时要知道文件在哪。
 	if cp := loadCheckpoint(); cp != nil {
-		fmt.Printf("  断点 %s  第 %d/%d 片  算法 %s\n",
-			filepath.Base(cp.File), cp.Tile-1, cp.Tiles, cp.Algo)
+		fmt.Printf("  断点 %s  第 %d/%d 片  方式 %s\n",
+			filepath.Base(cp.File), cp.Tile-1, cp.Tiles, algoLabel(cp.Algo))
 	}
 	if p := tileProgressPath(); p != "" {
 		fmt.Printf("  进度文件 %s\n", p)
@@ -1691,7 +1707,8 @@ func (a *App) printStatus() {
 //	load "C:\Program Files\...\x.schematic" 350000 0 350000
 //	load x.bdx set 700 120 700
 func (a *App) cmdLoad(args []string) error {
-	// 兼容旧入口：load 已删除，实际完全委托 load1。
+	// Deprecated 未使用的旧包装；公开入口只保留 load，直接调用 cmdLoad1。
+	// 保留函数仅为避免外部历史调用编译失败，不属于帮助或命令路由。
 	return a.cmdLoad1(args)
 }
 
@@ -2067,7 +2084,9 @@ func parseLoadSpec(spec string) (string, [3]int, [3]int) {
 	return path, origin, size
 }
 
-// runLoad 执行一次导入（供 REPL 与 -load 共用）
+// runLoad 是已下线的旧版分片导入实现，当前没有调用者。
+// 保留源码仅供历史对照，不要把它当成 load / -load 的现行实现；
+// 现行入口是 cmdLoad1/runLoad1，启动直接导入 -load 也走 cmdLoad1。
 // 自动分段导入的片大小（XxYxZ）。
 //
 // 一切导入都切片进行：单片 128x64x128 = 1,048,576 格，
@@ -3174,7 +3193,8 @@ func truncStr(s string, n int) string {
 // startItemCleaner 导入期间每 30 秒清一次掉落物，返回停止函数。
 //
 // 大量 fill 覆盖原有方块时会掉出物品实体，越堆越多会拖慢服务端、卡 tick。
-// load1 与 load（旧算法）共用这一套：都在导入入口起、用 defer 停。
+// 目前仅由已下线、无调用者的旧 runLoad 使用；标准 load 不调用本函数。
+// 保留源码供历史对照，不要误以为现行导入仍在清理掉落物。
 // 间隔用 NC_KILL_ITEM_INTERVAL 覆盖（测试时给 5s 方便观察）。
 func (a *App) startItemCleaner() func() {
 	interval := 30 * time.Second

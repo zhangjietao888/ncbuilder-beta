@@ -14,9 +14,18 @@
 
 网易《我的世界》中国版租赁服的建筑导入导出工具。命令行程序，二进制名 `nc`。
 
-当前版本：`nc 1.0.2 beta4`
+当前版本：`nc 1.0.2 beta5`
 
 把一个本地建筑文件按片导入租赁服世界，并按需把服务端区域导出为 `.mcworld`。
+
+## 1.0.2 beta5：批量静默断线自动恢复与启动提示清理
+
+- **批量执行中服务器静默断开**：看门狗除标记断线外，原子保存当前建筑、后续完整队列、统计和中断原因到 `%APPDATA%\nc\batch_resume.json`。同进程自动重连续导；若进程异常退出，重新打开 nc 并进入同一服务器后，启动阶段识别在途批次并自动恢复：当前栋优先沿用 `reload1` 断点，随后继续整条剩余队列。
+- 自动恢复严格限定为“正在执行的批量任务被服务器静默超时断开”。用户 `stop`、正常完成、空闲重连、普通单栋导入、非静默退出、切换服务器都不触发；`stop`/正常完成会清除恢复现场。
+- 启动续导提示区分批量与单栋：批量显示当时批次快照、当前第几栋及剩余数量，并说明普通内存队列重启不保留；只有静默中断的在途批次的落盘恢复才自动继续整批。普通单栋提示不变。
+- 用户界面的导入方式统一显示“标准导入”，不再出现“新算法 load1 / 旧算法 load”。移除了 REPL 和 `batch` 行里的 `load1` 公开别名；`reload1` 仍保留。内部函数名、历史断点键和环境变量仅作兼容。
+- 保留 beta4 的全部能力：批量断线不跳过当前栋、每栋命令行内 `--prefill=on|off` / `--no-prefill`、断点保存预清空选择、批次计数清零。
+- 详细说明见 [`更新报告-1.0.2-beta5.md`](更新报告-1.0.2-beta5.md)。
 
 ## 1.0.2 beta4：断线续导当前建筑与可选预清空
 
@@ -88,7 +97,7 @@ Linux     /usr/local/bin/nc（有写权限时）或 ~/.local/bin/nc
 装指定版本：
 
 ```sh
-NC_VERSION=v1.0.2-beta4 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
+NC_VERSION=v1.0.2-beta5 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 不联网时先手动下 tar.gz，再本地装：
@@ -121,8 +130,8 @@ nc -v
 输出三行：
 
 ```
-nc 1.0.2 beta4
-构建时间：2026-12-26T17:44:43+08:00
+nc 1.0.2 beta5
+构建时间：2026-12-26T18:11:53+08:00
 目标平台：linux/arm64
 ```
 
