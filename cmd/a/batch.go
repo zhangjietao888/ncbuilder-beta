@@ -42,6 +42,12 @@ func parseBatchJobLine(line string) (batchJob, error) {
 	if len(fields) == 0 {
 		return batchJob{}, fmt.Errorf("缺少建筑文件")
 	}
+	var opt loadInlineOptions
+	var err error
+	fields, opt, err = parseLoadInlineOptions(fields)
+	if err != nil {
+		return batchJob{}, err
+	}
 	rest, origin, speed, hasOrigin := parseLoadTail(fields)
 	if !hasOrigin {
 		return batchJob{}, fmt.Errorf("缺少坐标：<文件> [set] <x> <y> <z> [速度]")
@@ -65,11 +71,24 @@ func parseBatchJobLine(line string) (batchJob, error) {
 	if speed > 0 {
 		args = append(args, strconv.FormatFloat(speed, 'f', -1, 64))
 	}
+	if opt.prefillExplicit {
+		if opt.prefill {
+			args = append(args, "--prefill=on")
+		} else {
+			args = append(args, "--prefill=off")
+		}
+	}
 	base := path
 	if i := strings.LastIndexAny(base, `\/`); i >= 0 {
 		base = base[i+1:]
 	}
-	return batchJob{Args: args, Label: fmt.Sprintf("%s @ %d,%d,%d", base, origin[0], origin[1], origin[2])}, nil
+	label := fmt.Sprintf("%s @ %d,%d,%d", base, origin[0], origin[1], origin[2])
+	if !opt.prefill {
+		label += " [不预清空]"
+	} else if opt.prefillExplicit {
+		label += " [预清空]"
+	}
+	return batchJob{Args: args, Label: label}, nil
 }
 
 func batchEnqueue(j batchJob) (int, int) {
@@ -103,7 +122,7 @@ func batchDialogHeader() {
 	fmt.Println()
 	fmt.Println("  ┌─ 批量导入（实验） ─────────────────────────────────────")
 	fmt.Println("  │ 每行加入一个建筑，写法与 load 相同：")
-	fmt.Println("  │   <文件> [set] <x> <y> <z> [速度]")
+	fmt.Println("  │   <文件> [set] <x> <y> <z> [速度] [--prefill=on|off]")
 	fmt.Println("  │   也可以直接粘贴整行 load <文件> <x> <y> <z> [速度]")
 	fmt.Println("  │ 对话框内命令：list 查看 / clear 清空 / start 开始 / cancel 退出")
 	fmt.Println("  │ 开始后收起对话框；当前建筑完成后，按队列顺序复用同一连接导入。")
@@ -222,7 +241,7 @@ func runBatchOne(a *App, args []string) (err error) {
 			devLogf("BATCH", "PANIC err=%v stack=%s", err, string(debug.Stack()))
 		}
 	}()
-	return a.cmdLoad1(args)
+	return a.cmdLoad1Policy(args, true)
 }
 
 func (a *App) runBatchQueue() {
@@ -249,6 +268,8 @@ func (a *App) runBatchQueue() {
 		batchMu.Lock()
 		running, total, done, ok, fail := batchRunning, batchTotal, batchDone, batchOK, batchFail
 		if len(batchQueue) == 0 {
+			// 本轮统计已输出完毕，清零；同一个 nc 下一次打开 batch 时从 #1 重新计数。
+			batchTotal, batchDone, batchOK, batchFail = 0, 0, 0, 0
 			batchMu.Unlock()
 			_ = running
 			fmt.Printf("  [批量] 队列完成：共 %d 个，成功 %d，异常 %d\n", done, ok, fail)
@@ -265,10 +286,9 @@ func (a *App) runBatchQueue() {
 			batchMu.Lock()
 			left := len(batchQueue)
 			batchQueue = nil
-			batchTotal = batchDone + 1 + 0
-			batchFail++
-			batchDone++
-			_ = left
+			// stop 是取消整批：不把剩余队列计作未来任务；清空本轮状态，避免
+			// 同一进程下一次 batch 的累计计划/已完成继承已取消的旧批次。
+			batchTotal, batchDone, batchOK, batchFail = 0, 0, 0, 0
 			batchMu.Unlock()
 			devLogf("BATCH", "CANCELLED index=%d/%d job=%q pending_skipped=%d", done+1, total, job.Label, left)
 			fmt.Println("  [批量] 已停止，剩余任务不再执行。")

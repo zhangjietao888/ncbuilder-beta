@@ -138,13 +138,13 @@ func TestMergeResumeStartMoreExamples(t *testing.T) {
 		wantClamped                     bool
 	}{
 		{0, 0, 0, 100, 0, false},
-		{0, 0, 50, 100, 0, false},        // 进度 0 时机器人怎么都不影响
-		{100, 100, 99, 100, 99, false},   // 落后 1 片
-		{100, 100, 84, 100, 84, false},   // 落后 16（正好上限）
-		{100, 100, 83, 100, 100, true},   // 落后 17（超上限）
-		{100, 90, -1, 100, 90, false},    // cpDone 更小
-		{90, 100, -1, 100, 90, false},    // counter 更小（同上镜像）
-		{100, 100, 0, 100, 100, true},    // 机器人回到第 1 片 -> 超上限忽略
+		{0, 0, 50, 100, 0, false},      // 进度 0 时机器人怎么都不影响
+		{100, 100, 99, 100, 99, false}, // 落后 1 片
+		{100, 100, 84, 100, 84, false}, // 落后 16（正好上限）
+		{100, 100, 83, 100, 100, true}, // 落后 17（超上限）
+		{100, 90, -1, 100, 90, false},  // cpDone 更小
+		{90, 100, -1, 100, 90, false},  // counter 更小（同上镜像）
+		{100, 100, 0, 100, 100, true},  // 机器人回到第 1 片 -> 超上限忽略
 		{1, 1, -1, 1, 1, false},
 		{100, 100, 100, 100, 100, false}, // 机器人在起点之后
 		{100, 100, 1000, 100, 100, false},
@@ -237,8 +237,8 @@ func TestTileIndexAtRandomGrid(t *testing.T) {
 	}
 	// 随机点与暴力扫描对照
 	for i := 0; i < 500; i++ {
-		lx := next(w + 200) - 100 // 故意超出边界
-		lz := next(l + 200) - 100
+		lx := next(w+200) - 100 // 故意超出边界
+		lz := next(l+200) - 100
 		want := brute(lx, lz)
 		got := tileIndexAt("load1", w, l, origin, origin[0]+lx, origin[2]+lz)
 		if got != want {

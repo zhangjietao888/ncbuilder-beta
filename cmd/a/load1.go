@@ -82,11 +82,56 @@ func parseLoadTail(args []string) (rest []string, origin [3]int, speed float64, 
 	return args, [3]int{}, 0, false
 }
 
+// loadInlineOptions 是与 load 命令写在同一行的显式选项。
+//
+// 预清空默认开启（保持旧行为）。不需要任何交互式追问，用户可在命令任意位置写：
+//
+//	--no-prefill / --prefill=off  跳过整片 stone→air 预清空
+//	--prefill / --prefill=on      显式开启（默认值）
+type loadInlineOptions struct {
+	prefill         bool
+	prefillExplicit bool
+}
+
+func parseLoadInlineOptions(args []string) ([]string, loadInlineOptions, error) {
+	opt := loadInlineOptions{prefill: true}
+	clean := make([]string, 0, len(args))
+	for _, arg := range args {
+		low := strings.ToLower(strings.TrimSpace(arg))
+		switch low {
+		case "--no-prefill", "--prefill=off", "--prefill=0", "--prefill=false", "--prefill=no":
+			opt.prefill, opt.prefillExplicit = false, true
+		case "--prefill", "--prefill=on", "--prefill=1", "--prefill=true", "--prefill=yes":
+			opt.prefill, opt.prefillExplicit = true, true
+		default:
+			if strings.HasPrefix(low, "--prefill=") {
+				return nil, opt, fmt.Errorf("无效预清空选项 %q：用 --prefill=on 或 --prefill=off", arg)
+			}
+			clean = append(clean, arg)
+		}
+	}
+	return clean, opt, nil
+}
+
 // cmdLoad1 解析参数后交给 runLoad1
 func (a *App) cmdLoad1(args []string) error {
+	return a.cmdLoad1Policy(args, false)
+}
+
+// cmdLoad1Policy 是单栋导入实现。persistent=true 供批量队列使用：
+// 连接中断、鉴权刷新、网络异常时保留当前建筑和断点，无限重连续导；
+// 只有文件/格式/凭据缺失这类永久错误才返回给队列跳过。用户 stop 仍立即取消。
+func (a *App) cmdLoad1Policy(args []string, persistent bool) error {
 	if len(args) < 1 {
-		return fmt.Errorf("用法：load1 <文件> [set] <x> <y> <z> [速度]")
+		return fmt.Errorf("用法：load1 <文件> [set] <x> <y> <z> [速度] [--prefill=on|off]")
 	}
+	var opt loadInlineOptions
+	var err error
+	args, opt, err = parseLoadInlineOptions(args)
+	if err != nil {
+		return err
+	}
+	a.prefillOff = !opt.prefill
 	args, origin, speed, _ := parseLoadTail(args)
 	if len(args) > 1 && strings.EqualFold(args[len(args)-1], "set") {
 		args = args[:len(args)-1]
@@ -101,10 +146,15 @@ func (a *App) cmdLoad1(args []string) error {
 	} else {
 		a.rateOverride = 0
 	}
+	if a.prefillOff {
+		load1Info("  预清空：关闭（--no-prefill / --prefill=off）\n")
+	} else {
+		load1Info("  预清空：开启（stone → air replace stone）\n")
+	}
 	// 被踢是常态：这里自动重连再接着导，runLoad1 会按片进度续跑
 	a.resumePending.Store(false) // 这是新任务，清掉旧的"待自动续导"状态
 	var lastErr error
-	for attempt := 1; attempt <= 10; attempt++ {
+	for attempt := 1; ; attempt++ {
 		if importCancelled() {
 			a.resumePending.Store(false)
 			a.info("\n  已按 stop 中止\n")
@@ -158,7 +208,14 @@ func (a *App) cmdLoad1(args []string) error {
 		devLogf("IMPORT_RETRY", "task=%q attempt=%d err=%v", path, attempt, err)
 		a.noteImportKick()
 		a.resumePending.Store(true) // 连接层打断：登记，重连后可自动续导
+		if persistent {
+			fmt.Printf("\n  [批量] 当前建筑不跳过：连接异常，自动重连后续导（第 %d 次重试）：%v\n", attempt, err)
+			devLogf("BATCH_RETRY", "job=%q attempt=%d keep_current=true err=%v", path, attempt, err)
+		}
 		load1Info("  load1 中途被打断：%v\n", err)
+		if !persistent && attempt >= 10 {
+			break
+		}
 	}
 	return fmt.Errorf("load1 重试次数用完（断点还在，重发 load1 会接着导）：%v", lastErr)
 }
@@ -248,6 +305,12 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 	defer a.busy.Store(false)
 	if importCancelled() {
 		return errCancelled
+	}
+	if resume {
+		if cp := loadCheckpoint(); cp != nil {
+			// 续导沿用该断点原来的预清空选择；旧断点没有字段时为 false，仍按旧行为预清空。
+			a.prefillOff = cp.PrefillOff
+		}
 	}
 
 	// 每 30 秒清理一次掉落物。
@@ -371,13 +434,14 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 
 	// 断点：记下算法、片总数、当前片、速度，reload1 靠它决定用哪套算法和哪个速度续导
 	saveCheckpoint(importCheckpoint{
-		File:   absPath,
-		Origin: origin,
-		Tile:   done + 1,
-		Rate:   maxRate,
-		Server: a.serverCode,
-		Algo:   "load1",
-		Tiles:  len(rects),
+		File:       absPath,
+		Origin:     origin,
+		Tile:       done + 1,
+		Rate:       maxRate,
+		Server:     a.serverCode,
+		Algo:       "load1",
+		Tiles:      len(rects),
+		PrefillOff: a.prefillOff,
 	})
 
 	workers := 8
@@ -566,7 +630,11 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		}
 		// 统一预处理：本片范围内先用 stone fill 填满，再用 air replace stone 清空；
 		// 分批受命令限额保护，之后才开始真正的建筑方块放置。
-		prefillLoad1Tile(a, lim, taX0, origin[1], taZ0, taX1, origin[1]+h-1, taZ1)
+		if a.prefillOff {
+			load1Log("片 %d：已通过命令行选项关闭预清空，跳过 stone→air", ti+1)
+		} else {
+			prefillLoad1Tile(a, lim, taX0, origin[1], taZ0, taX1, origin[1]+h-1, taZ1)
+		}
 		// 每 25 片的落盘日志走 load1Log（文件），终端只留一条进度条，
 		// 不再打印会打断进度行的「第 N 片」。
 		// 落盘日志：终端进度条一直在刷，出错那行容易被冲掉，事后排查看这个
@@ -669,13 +737,14 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		// 会把原来的续导进度改小。断点保持主流程完成时的状态。
 		if pendingTiles == nil {
 			saveCheckpoint(importCheckpoint{
-				File:   absPath,
-				Origin: origin,
-				Tile:   ti + 2,
-				Rate:   maxRate,
-				Server: a.serverCode,
-				Algo:   "load1",
-				Tiles:  len(rects),
+				File:       absPath,
+				Origin:     origin,
+				Tile:       ti + 2,
+				Rate:       maxRate,
+				Server:     a.serverCode,
+				Algo:       "load1",
+				Tiles:      len(rects),
+				PrefillOff: a.prefillOff,
 			})
 		}
 	}

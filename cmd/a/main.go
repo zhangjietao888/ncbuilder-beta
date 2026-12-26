@@ -125,6 +125,7 @@ func main() {
 	fs.BoolVar(&versionFlag, "version", false, "打印版本号、构建时间和平台并退出")
 	fs.BoolVar(&versionFlag, "v", false, "同 -version")
 	autoResumeFlag := fs.Bool("auto-resume", false, "连上后自动续导上次未完成的任务（默认关：只提示，输入 reload1 才续）")
+	noPrefillFlag := fs.Bool("no-prefill", false, "导入时不执行整片 stone→air 预清空（等价于命令内 --prefill=off）")
 	devFlag := fs.Bool("dev", false, "开发者诊断：把导入/导出异常持续写入日志文件")
 	devLogDirFlag := fs.String("log-dir", "", "开发者日志目录（设置后启用异常日志；默认用户配置目录下的 nc/logs）")
 	devLogFileFlag := fs.String("log-file", "", "指定开发者日志文件路径（设置后启用异常日志）")
@@ -162,6 +163,7 @@ func main() {
 		notifyFormat:    *notifyFormat,
 		feedback:        *feedbackFlag && !*noFeedbackFlag,
 		autoResume:      *autoResumeFlag,
+		prefillOff:      *noPrefillFlag,
 		fullPackets:     *fullPackets,
 		memStats:        *memStats,
 		fullRisky:       *fullRisky,
@@ -313,6 +315,8 @@ type App struct {
 	reconnectMu sync.Mutex
 	// autoResume 连上后是否自动续导上次任务（默认 false，只有 -auto-resume 会开）
 	autoResume bool
+	// prefillOff 导入时跳过每片 stone→air 预清空。命令内 --prefill=off 或启动 -no-prefill 设置。
+	prefillOff bool
 	// resumeConfirmed 启动时用户在「是否继续这个任务？」里明确选了 y。
 	//
 	// 和 autoResume 的区别：autoResume 是命令行开关（无条件续导），
@@ -1625,10 +1629,11 @@ func (a *App) repl() {
 
 // replHelp 命令帮助
 func replHelp() {
-	fmt.Println(`  load <文件> set <x> <y> <z>
-      导入建筑到指定坐标。文件格式自动识别：
-        .bdx / .schematic / .schem / .mcstructure / .mcworld / .litematic
-      例：load 地铁.bdx set 6000 0 6000
+	fmt.Println(`  load <文件> set <x> <y> <z> [速度] [--prefill=on|off]
+        导入建筑到指定坐标。文件格式自动识别：
+          .bdx / .schematic / .schem / .mcstructure / .mcworld / .litematic
+        --prefill=off 或 --no-prefill：跳过每片 stone→air 预清空（默认开启）
+        例：load 地铁.bdx set 6000 0 6000
   export <文件名> <x1> <y1> <z1> <x2> <y2> <z2> [保存目录]
       把服务端一块区域导出成 .mcworld（坐标顺序写反了会自动纠正）
       不给目录就存到程序所在目录
@@ -3138,8 +3143,9 @@ func fatalImportError(err error) bool {
 	}
 	t := err.Error()
 	for _, k := range []string{
-		"账号或密码为空", "没有登录凭据", "登录", "凭据",
-		"连接已断开", "需要重新登录", "鉴权", "token",
+		"账号或密码为空", "没有登录凭据",
+		"解析失败", "不支持的", "不支持该", "不是 .", "unknown tag",
+		"文件不存在", "找不到文件", "no such file", "bad geometry", "非法尺寸",
 	} {
 		if strings.Contains(t, k) {
 			return true

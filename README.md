@@ -14,15 +14,25 @@
 
 网易《我的世界》中国版租赁服的建筑导入导出工具。命令行程序，二进制名 `nc`。
 
-当前版本：`nc 1.0.2 beta3`
+当前版本：`nc 1.0.2 beta4`
 
 把一个本地建筑文件按片导入租赁服世界，并按需把服务端区域导出为 `.mcworld`。
+
+## 1.0.2 beta4：断线续导当前建筑与可选预清空
+
+- **修复 beta3 断线误跳过**：连接中断、网络异常、鉴权刷新/token 过期等不再当作永久导入失败；批量模式保留当前建筑和断点，自动重连后继续同一栋，不进入下一栋。仅解析失败、格式不支持、文件缺失等永久问题才记录异常并跳过。
+- **单栋命令行内选择预清空**：`load <文件> <x> <y> <z> [速度] --prefill=off` 或 `--no-prefill` 跳过每片 `stone→air`；默认仍开启，`--prefill=on` 显式开启，非法值直接报错。
+- 每个批量项独立保存选择并显示 `[不预清空]` / `[预清空]`；断点保存 `prefill_off`，断线重连和 `reload1` 沿用原选择。
+- 启动参数 `-no-prefill` 可全局默认关闭。
+- 修正同进程批次计数残留：完成或 `stop` 后清零，下一批从 `#1`、累计计划0重新计数。
+- 实测断线后同一栋自动重连并完成、异常计数0；真实服务器静默同样重连续导。整批全量尚未作为已验证结论。
+- 详细说明见 [`更新报告-1.0.2-beta4.md`](更新报告-1.0.2-beta4.md)。
 
 ## 1.0.2 beta3：实验性批量导入与开发日志
 
 - `batch`：在 nc 内置独立批量导入对话框，逐行加入文件、坐标和可选速度；`list`、`clear`、`start`、`cancel`。
 - 批量全程复用同一个 nc 进程和连接，一栋完成后才继续下一栋。
-- 某栋导入发生普通错误或意外 panic 时自动记录异常、跳过该栋，继续下一栋；用户主动 `stop` 则停止整批。
+- 历史 beta3 行为：普通错误或意外 panic 记录异常后跳过该栋。连接断线误归为永久错误的缺陷已在 beta4 修复。
 - 对话框打开时冻结进度行、暂存后台完成行，避免进度覆盖输入区。
 - `-dev`：开启开发者异常日志；`-log-dir DIR` 指定日志目录；`-log-file FILE` 指定日志文件。
 - 日志记录导入/导出成功、取消、失败、重试、参数错误，以及批量开始、成功、异常跳过和 panic 堆栈；不记录密码或 token。
@@ -39,7 +49,7 @@
 - 普通方块与依附型方块分两阶段执行，保证比较器、中继器、拉杆、告示牌等支撑已落地。
 - 方块速率与命令速率双层限速；每 8 片按连接延迟重算上限，遇服务端中断记录更保守的续导速度。
 - 每片独立维护唯一的 `ncbuild` 常加载区；传送到片中心、等待区块稳定后再操作。
-- 正式放置前对片包围盒分批 `16×20×16` 执行 `stone` 填充，再用 `air replace stone` 清空，等待 120ms 后开始真正放置。
+- 正式放置前默认对片包围盒分批 `16×20×16` 执行 `stone` 填充，再用 `air replace stone` 清空，等待 120ms 后开始真正放置；beta4 起可用命令内 `--prefill=off` / `--no-prefill` 按栋跳过。
 - 方块汇总后仍有独立 NBT 补写；片进度和断点只有在方块与 NBT 全部完成后才清除。
 - 删除导入后的自动导出、区域比对与自动补导；只保留手动 `export`。
 - 详细流程见 [`更新报告-1.0.2-beta2.md`](更新报告-1.0.2-beta2.md)。
@@ -78,7 +88,7 @@ Linux     /usr/local/bin/nc（有写权限时）或 ~/.local/bin/nc
 装指定版本：
 
 ```sh
-NC_VERSION=v1.0.2-beta3 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
+NC_VERSION=v1.0.2-beta4 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 不联网时先手动下 tar.gz，再本地装：
@@ -111,8 +121,8 @@ nc -v
 输出三行：
 
 ```
-nc 1.0.2 beta3
-构建时间：2026-12-26T16:25:59+08:00
+nc 1.0.2 beta4
+构建时间：2026-12-26T17:44:43+08:00
 目标平台：linux/arm64
 ```
 
@@ -137,7 +147,8 @@ nc -u your-account@example.com -P YOUR_PASSWORD -c 10000000 -p SERVER_PASSWORD
 ### 常用命令
 
 ```
-load <文件> set <x> <y> <z>    导入建筑到指定坐标
+load <文件> set <x> <y> <z> [--prefill=on|off]
+                               导入建筑到指定坐标；默认预清空，可单条关闭
 load <文件> <x> <y> <z> <宽> <高> <长>
                                只导入指定尺寸（大文件用这个取一块）
 export <名> <x1 y1 z1> <x2 y2 z2> [目录]
@@ -167,6 +178,10 @@ quit                           退出
 -no-notify          关掉游戏内播报
 -relogin            忽略已保存的凭据，重新登录
 -auto-resume        连上后自动续导上次未完成的任务
+-no-prefill         本进程默认跳过 stone→air 预清空；行内 --prefill=on 可覆盖
+-dev                开启导入/导出异常日志
+-log-dir DIR        指定开发者日志目录并启用日志
+-log-file FILE      指定开发者日志文件并启用日志
 -v, -version        打印版本号、构建时间、目标平台
 -h, -help           帮助
 ```
@@ -180,9 +195,11 @@ quit                           退出
 .schem         Sponge v2/v3，Java 版结构文件
 .bdx           凤凰格式（poolId 117）
 .mcworld       网易存档 / 标准基岩存档
+.mcstructure   基岩版结构文件
+.litematic     Litematica 投影文件
 ```
 
-四种都能读，导出统一写 `.mcworld`。
+上述格式用于导入；常规区域导出写 `.mcworld`，`cmdStructGet` 内部结构导出可写 `.mcstructure`。
 
 `.bdx` 的 poolId 118 无法导入——它和 117 的方块编号体系不同，套用会导错方块。
 
@@ -314,7 +331,7 @@ cmd/
   ...         其它独立小工具
 internal/
   dial/       协议层：连接、收发、导入、导出、容器操作
-  building/   建筑文件解析（schematic / schem / bdx / mcworld）
+  building/   建筑文件解析（schematic / schem / bdx / mcworld / mcstructure / litematic）
   blockmap/   方块名与状态映射
   mcworld/    mcworld 格式读写
   importer/   导入执行

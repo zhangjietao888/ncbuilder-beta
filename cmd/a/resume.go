@@ -52,6 +52,9 @@ type importCheckpoint struct {
 	Rate float64 `json:"rate,omitempty"`
 	// Server 这份任务是在哪个租赁服上跑的；换服就不能拿它续导
 	Server string `json:"server,omitempty"`
+	// PrefillOff 本次导入是否跳过每片的 stone→air 预清空。
+	// 缺省 false 兼容旧断点：旧任务继续按原行为执行预清空。
+	PrefillOff bool `json:"prefill_off,omitempty"`
 	// UpdatedAt 最后更新时间
 	UpdatedAt time.Time `json:"updated_at"`
 }
