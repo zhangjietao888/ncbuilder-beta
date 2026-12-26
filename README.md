@@ -14,9 +14,21 @@
 
 网易《我的世界》中国版租赁服的建筑导入导出工具。命令行程序，二进制名 `nc`。
 
-当前版本：`nc 1.0.2 beta2`
+当前版本：`nc 1.0.2 beta3`
 
 把一个本地建筑文件按片导入租赁服世界，并按需把服务端区域导出为 `.mcworld`。
+
+## 1.0.2 beta3：实验性批量导入与开发日志
+
+- `batch`：在 nc 内置独立批量导入对话框，逐行加入文件、坐标和可选速度；`list`、`clear`、`start`、`cancel`。
+- 批量全程复用同一个 nc 进程和连接，一栋完成后才继续下一栋。
+- 某栋导入发生普通错误或意外 panic 时自动记录异常、跳过该栋，继续下一栋；用户主动 `stop` 则停止整批。
+- 对话框打开时冻结进度行、暂存后台完成行，避免进度覆盖输入区。
+- `-dev`：开启开发者异常日志；`-log-dir DIR` 指定日志目录；`-log-file FILE` 指定日志文件。
+- 日志记录导入/导出成功、取消、失败、重试、参数错误，以及批量开始、成功、异常跳过和 panic 堆栈；不记录密码或 token。
+- 不带 `-dev/-log-dir/-log-file` 时不创建日志文件。
+- 批量完成后仍不自动导出。
+- 详细说明见 [`更新报告-1.0.2-beta3.md`](更新报告-1.0.2-beta3.md)。
 
 ## 1.0.2 beta2：导入算法主要改动
 
@@ -66,7 +78,7 @@ Linux     /usr/local/bin/nc（有写权限时）或 ~/.local/bin/nc
 装指定版本：
 
 ```sh
-NC_VERSION=v1.0.2-beta2 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
+NC_VERSION=v1.0.2-beta3 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 不联网时先手动下 tar.gz，再本地装：
@@ -99,8 +111,8 @@ nc -v
 输出三行：
 
 ```
-nc 1.0.2 beta2
-构建时间：2026-12-25T17:23:47+08:00
+nc 1.0.2 beta3
+构建时间：2026-12-26T16:25:59+08:00
 目标平台：linux/arm64
 ```
 

@@ -125,12 +125,21 @@ func main() {
 	fs.BoolVar(&versionFlag, "version", false, "打印版本号、构建时间和平台并退出")
 	fs.BoolVar(&versionFlag, "v", false, "同 -version")
 	autoResumeFlag := fs.Bool("auto-resume", false, "连上后自动续导上次未完成的任务（默认关：只提示，输入 reload1 才续）")
+	devFlag := fs.Bool("dev", false, "开发者诊断：把导入/导出异常持续写入日志文件")
+	devLogDirFlag := fs.String("log-dir", "", "开发者日志目录（设置后启用异常日志；默认用户配置目录下的 nc/logs）")
+	devLogFileFlag := fs.String("log-file", "", "指定开发者日志文件路径（设置后启用异常日志）")
 	fs.Usage = usage
 	fs.Parse(os.Args[1:])
 	if versionFlag {
 		fmt.Printf("nc %s\n", BuildInfo())
 		return
 	}
+	if err := initDevLog(*devFlag, *devLogDirFlag, *devLogFileFlag); err != nil {
+		fmt.Printf("  [dev] 异常日志启用失败：%v\n", err)
+	} else {
+		defer devLogClose()
+	}
+	devLogf("START", "version=%s build=%s pid=%d", Version, BuildTime, os.Getpid())
 
 	app := &App{
 		serverCode:      strings.TrimSpace(*serverCode),
@@ -606,7 +615,7 @@ func (a *App) ensureServer() error {
 // isReplCommandWord 判断输入是不是显然的 REPL 命令词而不是租赁服密码。
 func isReplCommandWord(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "quit", "exit", "stop", "status", "help", "load", "load1", "reload", "reload1", "sleep", "pos", "anvilmint":
+	case "quit", "exit", "stop", "status", "help", "load", "load1", "reload", "reload1", "sleep", "pos", "anvilmint", "batch":
 		return true
 	}
 	return false
@@ -1549,6 +1558,7 @@ func (a *App) repl() {
 			// 把服务端一块区域导出成 .mcworld
 			// 放后台：大区域要几分钟，期间 REPL 仍可输 stop 中止
 			if err := validateExportArgs(fields[1:]); err != nil {
+				devLogf("EXPORT", "INVALID_ARGS args=%q err=%v", strings.Join(fields[1:], " "), err)
 				fmt.Println("  " + err.Error())
 				break
 			}
@@ -1598,6 +1608,10 @@ func (a *App) repl() {
 			if err := a.cmdAnvilMint(fields[1:]); err != nil {
 				fmt.Println("  " + err.Error())
 			}
+		case "batch":
+			if err := a.cmdBatch(fields[1:]); err != nil {
+				fmt.Println("  " + err.Error())
+			}
 		case "probe":
 			// 排障：点一个方块，打印服务端回了哪些包（判定 OpenSign 通不通）
 			if err := a.cmdProbe(fields[1:]); err != nil {
@@ -1622,8 +1636,9 @@ func replHelp() {
           export 我的建筑 0 64 0 63 127 63 D:\备份
   status    显示连接与导入状态
   restart   用上次的服务器和账号重新进服，一个词就够
-  reload1   续导上一份任务（读断点，从上次停下的片/区块接着导，不重头来）
-  help      这份帮助
+    reload1   续导上一份任务（读断点，从上次停下的片/区块接着导，不重头来）
+    batch     实验：打开批量导入对话框，逐行排队，同一连接按顺序导入
+    help      这份帮助
   quit      退出`)
 }
 
@@ -1648,6 +1663,9 @@ func (a *App) printStatus() {
 		x, y, z, a.conn.CmdEcho(), a.conn.CmdFail())
 	if a.busy.Load() {
 		fmt.Println("  导入进行中")
+	}
+	if running, total, done, ok, fail, pending := batchSnapshot(); running || pending > 0 {
+		fmt.Printf("  批量导入：运行=%v，已完成 %d/%d，成功 %d，异常 %d，待执行 %d\n", running, done, total, ok, fail, pending)
 	}
 	// 断点与进度文件位置。
 	// 用户想清理续导进度、或者确认「任务到底记没记住」时要知道文件在哪。

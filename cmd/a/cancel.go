@@ -91,12 +91,15 @@ func (a *App) startExport(name string, fn func() error) {
 		defer endTask()
 		if err := fn(); err != nil {
 			if isCancelled(err) {
+				devLogf("EXPORT", "CANCELLED task=%q err=%v", name, err)
 				fmt.Println("  导出已中止")
 				return
 			}
+			devLogf("EXPORT", "ERROR task=%q err=%v", name, err)
 			fmt.Println("  导出失败：" + err.Error())
 			return
 		}
+		devLogf("EXPORT", "OK task=%q", name)
 		fmt.Println("  导出结束")
 	}()
 }

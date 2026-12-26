@@ -38,6 +38,11 @@ var (
 
 	// uiPromptPending 提示符刚打完、还没真正换行，下一帧进度要先换行
 	uiPromptPending bool
+
+	// uiModal 为真时处于批量导入对话框：冻结进度行刷新，并暂存后台的
+	// 完成行，关闭对话框后再输出，保证输入区完整干净。
+	uiModal     bool
+	uiModalBack []string
 )
 
 // uiTermWidth 终端列数（测试里可替换）。
@@ -138,6 +143,9 @@ func uiRender(owner, format string, args ...any) {
 	}
 	uiMu.Lock()
 	defer uiMu.Unlock()
+	if uiModal {
+		return
+	}
 	if uiOwner != "" && uiOwner != owner {
 		// 旧进度条超过 2 秒没刷新，视为已结束（例如解析进度完成后
 		// 没有显式收尾），让新进度接管，避免一直占着这一行。
@@ -165,6 +173,9 @@ func uiTakeover(owner, format string, args ...any) {
 	}
 	uiMu.Lock()
 	defer uiMu.Unlock()
+	if uiModal {
+		return
+	}
 	if uiThrottled() {
 		return
 	}
@@ -201,6 +212,11 @@ func uiClearLine(owner string) {
 // 不是终端时也照常输出（这行是结果信息，不是进度刷新）。
 func uiEndLine(format string, args ...any) {
 	uiMu.Lock()
+	if uiModal {
+		uiModalBack = append(uiModalBack, fmt.Sprintf(format, args...))
+		uiMu.Unlock()
+		return
+	}
 	if uiTTY && uiOwner != "" {
 		fmt.Print("\r\x1b[K")
 	}
@@ -219,6 +235,9 @@ func uiRenderForce(owner, format string, args ...any) {
 	}
 	uiMu.Lock()
 	defer uiMu.Unlock()
+	if uiModal {
+		return
+	}
 	uiOwner = owner
 	uiLast = time.Now()
 	fmt.Printf("\r\x1b[K%s", uiFit(fmt.Sprintf(format, args...)))
@@ -283,10 +302,38 @@ func uiPrintf(format string, args ...any) {
 // 后续进度刷新会另起一行，不会把提示符盖掉。
 func uiPrompt(s string) {
 	uiMu.Lock()
+	if uiModal {
+		uiMu.Unlock()
+		return
+	}
 	uiPromptShown = true
 	uiPromptPending = true
 	uiMu.Unlock()
 	fmt.Print(s)
+}
+
+// uiModalEnter 进入独立对话框模式：清掉进度行并暂停所有进度刷新。
+func uiModalEnter() {
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	if uiTTY && uiOwner != "" {
+		fmt.Print("\r\x1b[K")
+	}
+	uiOwner = ""
+	uiModal = true
+}
+
+// uiModalLeave 退出对话框，补出后台完成行，下一帧恢复进度显示。
+func uiModalLeave() {
+	uiMu.Lock()
+	uiModal = false
+	lines := uiModalBack
+	uiModalBack = nil
+	uiLast = time.Time{}
+	uiMu.Unlock()
+	for _, line := range lines {
+		fmt.Println(line)
+	}
 }
 
 // uiPromptDone 用户已经输入完（回车），提示符不再占位。

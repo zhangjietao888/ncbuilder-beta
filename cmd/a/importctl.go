@@ -57,13 +57,16 @@ func (a *App) startImport(name string, fn func() error) bool {
 		}()
 		if err := fn(); err != nil {
 			if isCancelled(err) {
+				devLogf("IMPORT", "CANCELLED task=%q err=%v", name, err)
 				fmt.Println("  导入已中止")
 				return
 			}
+			devLogf("IMPORT", "ERROR task=%q err=%v", name, err)
 			fmt.Println("  导入失败：" + err.Error())
 			showPrompt = true
 			return
 		}
+		devLogf("IMPORT", "OK task=%q", name)
 		if !quietLoad {
 			fmt.Println("  导入结束")
 		}

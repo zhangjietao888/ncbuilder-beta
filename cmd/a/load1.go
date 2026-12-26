@@ -155,6 +155,7 @@ func (a *App) cmdLoad1(args []string) error {
 			return err
 		}
 		lastErr = err
+		devLogf("IMPORT_RETRY", "task=%q attempt=%d err=%v", path, attempt, err)
 		a.noteImportKick()
 		a.resumePending.Store(true) // 连接层打断：登记，重连后可自动续导
 		load1Info("  load1 中途被打断：%v\n", err)

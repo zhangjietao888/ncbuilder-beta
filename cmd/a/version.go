@@ -11,6 +11,9 @@ import "runtime"
 // 平时改代码不更新版本号；只有同步到 GitHub 的 beta 线（ncbuilder-beta
 // 仓库）时才更新版本号（1.0.2 beta1 → 1.0.2 beta2 …）。
 //
+// 1.0.2 beta3 —— 2026-12-26
+// 实验性 nc 内置批量导入对话框：逐行排队，同连接顺序导入，异常记录后继续。
+//
 // 1.0.2 beta2 —— 2026-12-25
 // 删除 load/load1 自动导出检查；补齐官方 NBT/AuthInput 抓包分析工具与实验性铁砧请求路径。
 //
@@ -20,7 +23,7 @@ import "runtime"
 //   - 保存的密码重登复用首次登录的安全验证提示
 //   - 重登失败立即停下，不再拿旧 token 去检索再触发一次重登
 //   - 登录 403 响应里的 verify_url 解析出来并打印，用户浏览器完成验证后回车重试
-const Version = "1.0.2 beta2"
+const Version = "1.0.2 beta3"
 
 // BuildTime 构建时间，由编译参数注入：
 //
