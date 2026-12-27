@@ -71,6 +71,11 @@ ShulkerBox 90, Sign 50, Smoker 2, StructureBlock 18
 
 服务端快照缓存 `internal/dial/actorcache.go` 修正为按坐标 upsert：同一坐标的新 BlockActorData 覆盖内存旧快照，达到容量上限后仍接受已有坐标更新，旧磁盘日志载入时也以最后一条为准。新增 `ActorCacheAt(x,y,z)` 返回拷贝、`ActorCacheRevision()` 在真实入站包创建/替换快照时递增，供调用方在写入前取基线、仅在修订号增加且同坐标出现新快照后才把数据交给比较器。服务端只在区块首次发送给连接时推实体，所以普通原地写包不会自动产生新修订；需要重新加载区块/重连并等待新包，本仓库没有把旧缓存当成写后读回。
 
+## 外部参考资料（只读评估，尚未引入依赖）
+
+- `neomega-importer`（Go）：方块转换调用 neomega-core 的运行时方块表并生成 `BedrockString()`；支持 schematic/litematic/mcstructure/nbt，不读取 mcworld。其放置器是并发 setblock+重试，未发现完整容器 NBT 恢复。本地缓存的 neomega-core v0.0.4 探针确认输入楼梯布尔类型时输出 `waxed_weathered_cut_copper_stairs ["upside_down_bit"=true,"weirdo_direction"=1]`，说明完整方块定义可生成类型正确的命令状态；也发现二值属性误填2会报错，接入前需转换输入值而非盲目透传。
+- `ToolDelta`（Python）：`neo_conn.py` 的 `CommandBlockNBTData` 包含 Command/CustomName/TickDelay/ExecuteOnFirstTick/TrackOutput/ConditionalMode/Auto，`place_command_block` 通过 neomega 原生库传这些选项；包表确认 BlockActorData 服务端→客户端、CommandBlockUpdate 客户端→服务端。说明 nc 强制 NeedsRedstone=true/ExecuteOnFirstTick=false 是保守策略而非协议唯一能力。其封装中 `NeedRedStone=(not ConditionalMode)` 与 Auto 字段语义疑似错配，且仅看到命令方块接口，未发现完整容器 Items 写入 API；不能未经服务端读回就照抄字段映射。
+
 ## 属性类型来源审计
 
 对内嵌 `internal/blockmap` 的原始运行时映射逐项检查发现：楼梯、灯笼、门、木桶、干草块等属性默认值被生成成裸整数（`%#v` 为 `0x0`），布尔/枚举/整数类型信息已在映射生成阶段丢失。因此不能仅凭 `map[string]any` 的 Go 值类型判断该用 `true/false` 还是十进制整数。
