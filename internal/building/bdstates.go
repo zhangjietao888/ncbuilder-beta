@@ -249,12 +249,27 @@ func modernizeBlock(name, statesJSON string) string {
 		newStates = map[string]any{}
 	} else if bareNew == "hay_block" {
 		delete(newStates, "deprecated")
-	} else if strings.HasSuffix(bareNew, "_bed") || strings.HasPrefix(bareNew, "potted_") {
-		if strings.HasSuffix(bareNew, "_bed") {
-			newName = "minecraft:bed"
-		} else {
-			newName = "minecraft:flower_pot"
+	} else if strings.HasSuffix(bareNew, "_bed") {
+		// 彩色床在网易仍是单一 bed 方块：方向0南/1西/2北/3东，
+		// 两半由 head_piece_bit 区分。必须同时写方向与头/脚位，纯 bed
+		// 只是无状态默认值，不能保留普通双人床的两个方块。
+		direction := 0
+		switch strings.ToLower(fmt.Sprint(states["facing"])) {
+		case "west":
+			direction = 1
+		case "north":
+			direction = 2
+		case "east":
+			direction = 3
 		}
+		newName = "minecraft:bed"
+		newStates = map[string]any{
+			"direction":      direction,
+			"head_piece_bit": strings.EqualFold(fmt.Sprint(states["part"]), "head"),
+			"occupied_bit":   false,
+		}
+	} else if strings.HasPrefix(bareNew, "potted_") {
+		newName = "minecraft:flower_pot"
 		newStates = map[string]any{}
 	}
 	if pseudoTorch {

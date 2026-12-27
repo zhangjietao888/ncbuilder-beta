@@ -84,7 +84,7 @@ func TestBedrockBooleanStatesAreTrueFalseNotNumeric(t *testing.T) {
 		{"minecraft:lantern", `["hanging":true]`, `minecraft:lantern["hanging"=true]`},
 		{"minecraft:hay_block", `["deprecated":false,"pillar_axis":"y"]`, `minecraft:hay_block["pillar_axis"="y"]`},
 		{"minecraft:dirt_path", `[]`, `minecraft:grass_path`},
-		{"minecraft:red_bed", `["minecraft:cardinal_direction":"west"]`, `minecraft:bed`},
+		{"minecraft:red_bed", `["facing":"west","part":"head"]`, `minecraft:bed["direction"=1,"head_piece_bit"=true,"occupied_bit"=false]`},
 		{"minecraft:potted_cherry_sapling", `[]`, `minecraft:flower_pot`},
 	}
 	for _, c := range cases {

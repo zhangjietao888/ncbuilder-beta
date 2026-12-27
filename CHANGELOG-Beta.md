@@ -9,7 +9,7 @@
 - 恢复楼梯上下半与朝向：canonical 的 `upside_down_bit`、`weirdo_direction` 以及 `legacy_data` 楼梯状态均按布尔/整数属性发送，不再统一退回无状态方块。
 - `legacy_data` 火把按 Bedrock aux 语义转换方向；台阶在上下半无法可靠还原时使用带命名空间的 `minecraft:vertical_half=bottom`。
 - 保留状态键的命名空间，只去除命令中方块名的 `minecraft:` 前缀。
-- 兼容回退：`dirt_path`→`grass_path`；`hay_block` 移除 `deprecated` 属性；彩色床名回退 `bed`，`potted_*` 回退 `flower_pot`。回退保留家具占位，但丢颜色、床朝向或花盆内植物。
+- 兼容回退：`dirt_path`→`grass_path`；`hay_block` 移除 `deprecated` 属性；彩色床名转换为 `bed`，按朝向写 `direction`，并以 `head_piece_bit` 区分床头/脚、`occupied_bit=false`，保留方向和两半但颜色统一；`potted_*` 回退 `flower_pot`，保留花盆占位但丢盆内植物。
 
 ## 每片初始化顺序
 
@@ -55,7 +55,7 @@
 
 ---
 
- nc 1.0.2 beta5
+# nc 1.0.2 beta5
 
 本版重点：批量导入执行中被服务器静默断开时，保存完整在途现场；进程退出后重新打开并进入同一服务器，自动恢复当前建筑断点并继续剩余队列。同时清理启动续导中不准确的单栋措辞，统一用户界面的“标准导入”名称并移除公开的 `load1` 别名。
 
