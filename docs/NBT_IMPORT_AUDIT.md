@@ -110,3 +110,6 @@ ShulkerBox 90, Sign 50, Smoker 2, StructureBlock 18
 ## 历史命令方块抓包：网络 NBT 与持久化 NBT 的编码不同
 
 重新离线解码旧 `nc-src/.probe/nbtsamples`：导出 mcworld 内 Actor Raw 使用 `nbt.LittleEndian`（开头 `0a 00 00`），而历史包片段实际是 `nbt.NetworkLittleEndian`（varint 字符串长度）。换用正确编码后命令方块样本可解出完整 Compound，不是损坏 NBT。已将4条代表样本复制到 `internal/nbtx/testdata/historical_actors` 并新增 `historical_command_samples_test.go`：验证 `auto`、`LPRedstoneMode`、`LPCondionalMode`、`ExecuteOnFirstTick`、`TrackOutput` 可独立取值，命令正文精确保留（含特殊 Unicode 字符）。不能从 ConditionalMode 推导 Auto/NeedsRedstone，也不能把三个设置混成一个布尔。样本中的历史 TickDelay 曾出现516/233/522/1568/2018等异常值，`conditionMet`与`auto`并非恒等；它们只证明服务端回报字段的编码与独立性，不证明旧实验写入正确。尚未据此改动生产 staging。
+## 可选命令方块原字段模式（未在线验收，默认关闭）
+
+源码新增仅由 `NC_CB_EXACT=1` 启用的 raw 命令方块映射：`auto`/`Auto`=1 映射为无需红石，否则需要红石；`ExecuteOnFirstTick` 按源字段；`LPCondionalMode` 为旧键回退；`LPCondionalMode/conditionalMode`、`TrackOutput`、`TickDelay`、`CustomName`、`Command` 独立保留。默认未设置环境变量时仍强制安全 staging 并计入 staging 计数；精确模式下不把未强制改写的方块计入该计数。该模式只有历史网络样本解码和编译回归支持，尚未在租赁服做导出读回验收，不能宣称已可发布或默认启用。

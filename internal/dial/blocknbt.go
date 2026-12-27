@@ -232,25 +232,44 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 			mode = packet.CommandBlockChain
 		}
 		cmd := str(m["Command"])
+		conditional := num(m["conditionalMode"]) != 0
+		if _, ok := m["conditionalMode"]; !ok {
+			// 历史网络抓包/部分导出使用 LPCondionalMode 旧键。
+			conditional = num(m["LPCondionalMode"]) != 0
+		}
+		// 默认安全 staging：需要红石、不首tick执行。
+		needsRedstone, executeFirst := true, false
+		explicitExact := os.Getenv("NC_CB_EXACT") == "1"
+		if explicitExact {
+			// 显式精确模式：Auto=1 表示无需红石自动运行；未提供时保守需红石。
+			if v, ok := m["auto"]; ok {
+				needsRedstone = num(v) == 0
+			} else if v, ok := m["Auto"]; ok {
+				needsRedstone = num(v) == 0
+			}
+			executeFirst = num(m["ExecuteOnFirstTick"]) != 0
+		}
 		pk := &packet.CommandBlockUpdate{
 			Block:    true,
 			Position: pos,
 			Mode:     mode,
 			// 按 proloader 的 staging 做法：不照搬源的 auto / ExecuteOnFirstTick，
 			// 一律先设成「需要红石」「不首 tick 执行」，避免导入即自动执行源指令。
-			NeedsRedstone:      true,
-			Conditional:        num(m["conditionalMode"]) != 0,
+			NeedsRedstone:      needsRedstone,
+			Conditional:        conditional,
 			Command:            cmd,
 			LastOutput:         str(m["LastOutput"]),
 			Name:               str(m["CustomName"]),
 			ShouldTrackOutput:  num(m["TrackOutput"]) != 0,
 			TickDelay:          uint32(num(m["TickDelay"])),
-			ExecuteOnFirstTick: false,
+			ExecuteOnFirstTick: executeFirst,
 		}
 		if err := c.WritePacket(pk); err != nil {
 			return fmt.Errorf("发送 CommandBlockUpdate 失败: %w", err)
 		}
-		c.nbtCommandStaged.Add(1)
+		if !explicitExact {
+			c.nbtCommandStaged.Add(1)
+		}
 		c.nbtSent.Add(1)
 		return nil
 	}
