@@ -28,6 +28,8 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 )
 
+var actorCacheRevision uint64
+
 var (
 	actorMu    sync.Mutex
 	actorCache []mcworld.BlockEntity
@@ -83,7 +85,7 @@ func loadActorCache() {
 			continue
 		}
 		seen[k] = true
-		actorCache = append(actorCache, mcworld.BlockEntity{X: ln.X, Y: ln.Y, Z: ln.Z, Raw: ln.Raw})
+		upsertActorLocked(mcworld.BlockEntity{X: ln.X, Y: ln.Y, Z: ln.Z, Raw: ln.Raw})
 	}
 }
 
@@ -118,11 +120,60 @@ func cacheActorPacket(id uint32, payload []byte) {
 	}
 	actorMu.Lock()
 	loadActorCache()
-	if len(actorCache) < actorCacheMax {
+	// 同一坐标的新包是服务端最新快照，必须覆盖旧值；旧实现只会追加，
+	// 达到上限后连更新也丢弃，不能用它判断写入后的读回。
+	replaced := false
+	for i := range actorCache {
+		if actorCache[i].X == e.X && actorCache[i].Y == e.Y && actorCache[i].Z == e.Z {
+			actorCache[i] = e
+			replaced = true
+			break
+		}
+	}
+	if replaced {
+		saveActor(e)
+		actorCacheRevision++
+	} else if len(actorCache) < actorCacheMax {
 		actorCache = append(actorCache, e)
 		saveActor(e)
+		actorCacheRevision++
 	}
 	actorMu.Unlock()
+}
+
+func upsertActorLocked(e mcworld.BlockEntity) {
+	for i := range actorCache {
+		if actorCache[i].X == e.X && actorCache[i].Y == e.Y && actorCache[i].Z == e.Z {
+			actorCache[i] = e
+			return
+		}
+	}
+	actorCache = append(actorCache, e)
+}
+
+// ActorCacheRevision increments whenever a live server BlockActorData packet
+// creates or replaces a cached snapshot. Callers must take a baseline before a
+// write and only treat a later revision at the same coordinate as fresh data.
+func ActorCacheRevision() uint64 {
+	actorMu.Lock()
+	defer actorMu.Unlock()
+	return actorCacheRevision
+}
+
+// ActorCacheAt returns a copy of the latest server snapshot at a position.
+// A nonzero revision merely identifies freshness; callers still need to compare
+// fields because persistence may normalize or ignore submitted values.
+func ActorCacheAt(x, y, z int) ([]byte, bool) {
+	actorMu.Lock()
+	loadActorCache()
+	defer actorMu.Unlock()
+	for i := len(actorCache) - 1; i >= 0; i-- {
+		e := actorCache[i]
+		if e.X == x && e.Y == y && e.Z == z {
+			return append([]byte(nil), e.Raw...), true
+		}
+	}
+	return nil, false
 }
 
 // parseBlockActorData 解 BlockActorData 原始载荷：位置(x 有符号, y 无符号, z 有符号) + 网络 NBT
@@ -209,5 +260,6 @@ func ActorCacheLen() int {
 func ResetActorCache() {
 	actorMu.Lock()
 	actorCache = nil
+	actorCacheRevision++
 	actorMu.Unlock()
 }
