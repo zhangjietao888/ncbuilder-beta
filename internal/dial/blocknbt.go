@@ -238,17 +238,8 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 			conditional = num(m["LPCondionalMode"]) != 0
 		}
 		// 默认安全 staging：需要红石、不首tick执行。
-		needsRedstone, executeFirst := true, false
 		explicitExact := os.Getenv("NC_CB_EXACT") == "1"
-		if explicitExact {
-			// 显式精确模式：Auto=1 表示无需红石自动运行；未提供时保守需红石。
-			if v, ok := m["auto"]; ok {
-				needsRedstone = num(v) == 0
-			} else if v, ok := m["Auto"]; ok {
-				needsRedstone = num(v) == 0
-			}
-			executeFirst = num(m["ExecuteOnFirstTick"]) != 0
-		}
+		needsRedstone, executeFirst := commandBlockPolicy(m, explicitExact)
 		pk := &packet.CommandBlockUpdate{
 			Block:    true,
 			Position: pos,
@@ -363,6 +354,22 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 	c.nbtUnconfirmed.Add(1)
 	c.nbtSent.Add(1)
 	return nil
+}
+
+// commandBlockPolicy maps only the two activation fields. Conditional mode,
+// command text, delay and output tracking are separate fields and must never be
+// folded into Auto. exact is explicit opt-in; false keeps safe staging.
+func commandBlockPolicy(m map[string]any, exact bool) (needsRedstone, executeFirst bool) {
+	if !exact {
+		return true, false
+	}
+	needsRedstone = true
+	if v, ok := m["auto"]; ok {
+		needsRedstone = num(v) == 0
+	} else if v, ok := m["Auto"]; ok {
+		needsRedstone = num(v) == 0
+	}
+	return needsRedstone, num(m["ExecuteOnFirstTick"]) != 0
 }
 
 // signEntityID 方块名 -> 告示牌方块实体的 id 字段
