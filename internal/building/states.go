@@ -178,7 +178,15 @@ func IsAttached(name string) bool {
 		"repeater", "comparator", "powered_repeater", "powered_comparator",
 		"wooden_door", "iron_door", "birch_door", "acacia_door", "jungle_door",
 		"spruce_door", "darkoak_door", "crimson_door", "warped_door",
-		"carpet", "moss_carpet", "pale_moss_carpet":
+		"carpet", "moss_carpet", "pale_moss_carpet", "bed",
+		// Bedrock 地面植物/作物在支撑方块尚未存在时会立即弹出为掉落物。
+		"dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "oxeye_daisy",
+		"cornflower", "lily_of_the_valley", "wither_rose", "torchflower", "pitcher_plant",
+		"closed_eyeblossom", "open_eyeblossom", "sunflower", "lilac", "rose_bush", "peony",
+		"short_grass", "tall_grass", "fern", "large_fern", "pink_petals", "brown_mushroom",
+		"red_mushroom", "wheat", "carrots", "potatoes", "beetroots", "melon_stem",
+		"pumpkin_stem", "sweet_berry_bush", "bamboo_sapling", "mangrove_propagule",
+		"crimson_roots", "warped_roots", "crimson_fungus", "warped_fungus":
 		return true
 	}
 	// 重力方块：底下还没铺好支撑就会立刻掉下去（或被之后铺的支撑方块覆盖掉）。
@@ -194,13 +202,27 @@ func IsAttached(name string) bool {
 	for _, suf := range []string{
 		"_sign", "_button", "_torch", "_banner", "_door", "_carpet",
 		"_pressure_plate", "_trapdoor", "_wall_sign", "_hanging_sign",
-		"_concrete_powder",
-	} {
+		"_concrete_powder", "_sapling", "_tulip", "_mushroom", "_fungus", "_roots",
+		"_flower", "_petals", "_crop", "_stem", "_bed", "_vines"} {
 		if strings.HasSuffix(base, suf) {
 			return true
 		}
 	}
 	if strings.Contains(base, "wall_banner") || strings.Contains(base, "standing_banner") {
+		return true
+	}
+	return false
+}
+
+// NeedsAttachedSupport marks the second half of a multi-block placement.
+// Those groups must run only after the supporting half (door lower, bed foot,
+// tall plant lower) has been sent and processed.
+func NeedsAttachedSupport(name string) bool {
+	n := strings.ToLower(name)
+	if strings.Contains(n, `"upper_block_bit"=true`) {
+		return true
+	}
+	if (strings.Contains(n, "bed[") || strings.Contains(n, "bed [")) && strings.Contains(n, `"head_piece_bit"=true`) {
 		return true
 	}
 	return false

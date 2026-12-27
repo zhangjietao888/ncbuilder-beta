@@ -43,6 +43,9 @@ type Volume struct {
 	StatTotal  int
 	// NBT 带方块实体数据的方块（命令方块、告示牌、箱子...）
 	NBT []BlockNBT
+	// SupportCells lists bottom-layer crop columns (x,z) which need a synthetic
+	// farmland support sent one block below the imported volume.
+	SupportCells [][2]int
 }
 
 // BlockNBT 一个带方块实体数据的方块

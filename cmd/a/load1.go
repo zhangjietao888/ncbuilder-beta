@@ -589,6 +589,7 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		} else {
 			delete(prefetch, ti)
 		}
+		building.PrepareSupportBlocks(v)
 		if err := refill(ti); err != nil {
 			return err
 		}
@@ -599,7 +600,8 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 			Z0: 0, Z1: v.Length,
 			WX0: origin[0] + r.X0, WY0: origin[1], WZ0: origin[2] + r.Z0,
 		}
-		groups := building.SortAttachedLast(building.BuildTypeGroups(v, job))
+		groups := append(building.SupportGroups(v, job), building.BuildTypeGroups(v, job)...)
+		groups = building.SortAttachedLast(groups)
 		if len(groups) == 0 {
 			_ = a.conn.SendCommand("tickingarea remove_all")
 			advanceTileProgress(key, ti+1)
@@ -661,10 +663,14 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		// 为什么必须分两阶段：比较器/中继器/拉杆/告示牌这类方块要有支撑面才能放，
 		// 只做「排序」不够 -- 组是并发消费的，排在后面的组可能先被别的 worker 取走。
 		// 实测：只排序时仍剩 1 块 powered_comparator 变空气；分阶段后归零。
-		var normalGroups, attachedGroups []building.TypeGroup
+		var normalGroups, attachedGroups, upperGroups []building.TypeGroup
 		for _, g := range groups {
 			if building.IsAttached(g.Name) {
-				attachedGroups = append(attachedGroups, g)
+				if building.NeedsAttachedSupport(g.Name) {
+					upperGroups = append(upperGroups, g)
+				} else {
+					attachedGroups = append(attachedGroups, g)
+				}
 			} else {
 				normalGroups = append(normalGroups, g)
 			}
@@ -736,6 +742,11 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		// 依附型必须在支撑方块落地之后再发
 		if err := runGroups(attachedGroups); err != nil {
 			load1Info("\n  第 %d 片下发中断（依附型）: %v\n", ti+1, err)
+			return err
+		}
+		// 门上半、床头、高草上半必须在对应的下半/床脚落地之后发送。
+		if err := runGroups(upperGroups); err != nil {
+			load1Info("\n  第 %d 片下发中断（依附型上半）: %v\n", ti+1, err)
 			return err
 		}
 		load1Log("片 %d 完成：%d 块，用时 %v", ti+1, cellSum(groups), time.Since(tileStart).Round(time.Millisecond))

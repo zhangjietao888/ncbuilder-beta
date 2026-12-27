@@ -262,6 +262,13 @@ func modernizeBlock(name, statesJSON string) string {
 			"head_piece_bit": strings.EqualFold(fmt.Sprint(states["part"]), "head"),
 			"occupied_bit":   false,
 		}
+	} else if bareNew == "wheat" {
+		// Java age 0..7 对应 Bedrock growth 0..7；旧映射会把成熟作物压成 growth=0。
+		growth, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(states["age"])))
+		newStates = map[string]any{"growth": growth}
+	} else if strings.HasSuffix(bareNew, "_door") {
+		// 旧映射将上下两半都标成 upper_block_bit=false；按源 half 重写。
+		newStates["upper_block_bit"] = strings.EqualFold(fmt.Sprint(states["half"]), "upper")
 	} else if strings.HasPrefix(bareNew, "potted_") {
 		newName = "minecraft:flower_pot"
 		newStates = map[string]any{}

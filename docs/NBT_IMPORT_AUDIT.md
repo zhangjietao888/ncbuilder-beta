@@ -113,3 +113,6 @@ ShulkerBox 90, Sign 50, Smoker 2, StructureBlock 18
 ## 可选命令方块原字段模式（未在线验收，默认关闭）
 
 源码新增仅由 `NC_CB_EXACT=1` 启用的 raw 命令方块映射：`auto`/`Auto`=1 映射为无需红石，否则需要红石；`ExecuteOnFirstTick` 按源字段；`LPCondionalMode` 为旧键回退；`LPCondionalMode/conditionalMode`、`TrackOutput`、`TickDelay`、`CustomName`、`Command` 独立保留。默认未设置环境变量时仍强制安全 staging 并计入 staging 计数；精确模式下不把未强制改写的方块计入该计数。该模式只有历史网络样本解码和编译回归支持，尚未在租赁服做导出读回验收，不能宣称已可发布或默认启用。
+## 默认通道导出对照：旗帜、告示牌、改名
+
+对受控默认导出 `probe_readback` 与源考题逐字段解码：Banner实体数59对59，但源有Base/Patterns/Type且130个图案层；读回只剩 `id,x,y,z`，图案层0。告示牌实体103对103，但源有52段非空文字（24种不同文本），读回FrontText/BackText虽出现61对61个结构，Text非空精确匹配0/52，颜色/发光/格式化也回到默认。非空CustomName源332个actor，读回仅19个。结论：当前默认通道连旗帜图案、告示牌文字和大多数实体自定义名称也未保留；此前“899实体数量一致”只证明壳存在，不代表这些元数据保真。这些是需要优先重做的真实缺口。
