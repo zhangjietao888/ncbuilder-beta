@@ -80,14 +80,33 @@ func nbtNumbersEqual(a, b any) bool {
 		return (k >= reflect.Int && k <= reflect.Uint64) || k == reflect.Float32 || k == reflect.Float64
 	}
 	if isNum(va.Kind()) && isNum(vb.Kind()) {
-		// NBT byte widening differs between decoders (int8 vs uint8). Floats
-		// and integer floats are compared numerically without string formatting.
+		// Keep 64-bit longs exact. Converting them through float64 would lose
+		// low bits and could wrongly accept a corrupted world/entity id.
+		if isInteger(va.Kind()) && isInteger(vb.Kind()) {
+			if isSigned(va.Kind()) && isSigned(vb.Kind()) {
+				return va.Int() == vb.Int()
+			}
+			if !isSigned(va.Kind()) && !isSigned(vb.Kind()) {
+				return va.Uint() == vb.Uint()
+			}
+			if isSigned(va.Kind()) {
+				return va.Int() >= 0 && uint64(va.Int()) == vb.Uint()
+			}
+			return vb.Int() >= 0 && va.Uint() == uint64(vb.Int())
+		}
+		// Mixed integer/float or float/float: compare numerically.
 		af, _ := nbtFloat(va)
 		bf, _ := nbtFloat(vb)
 		return af == bf
 	}
 	return reflect.DeepEqual(a, b)
 }
+
+func isInteger(k reflect.Kind) bool {
+	return (k >= reflect.Int && k <= reflect.Int64) || (k >= reflect.Uint && k <= reflect.Uint64)
+}
+
+func isSigned(k reflect.Kind) bool { return k >= reflect.Int && k <= reflect.Int64 }
 
 func nbtFloat(v reflect.Value) (float64, bool) {
 	switch v.Kind() {

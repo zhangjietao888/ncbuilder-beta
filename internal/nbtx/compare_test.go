@@ -37,3 +37,18 @@ func TestCompareSubsetReportsMissingMismatchedAndContainerItem(t *testing.T) {
 		t.Fatalf("missing field not reported: %v", missing)
 	}
 }
+
+func TestCompareSubsetKeepsLargeLongIdsExact(t *testing.T) {
+	const base uint64 = 9007199254740992 // 2^53: adjacent values collapse in float64
+	same := CompareSubset(map[string]any{"EntityUniqueID": base}, map[string]any{"EntityUniqueID": int64(base)}, nil)
+	if len(same) != 0 {
+		t.Fatalf("equal large integer rejected: %v", same)
+	}
+	different := CompareSubset(map[string]any{"EntityUniqueID": base}, map[string]any{"EntityUniqueID": int64(base + 1)}, nil)
+	if len(different) != 1 || different[0].Path != "EntityUniqueID" {
+		t.Fatalf("adjacent 64-bit ids collapsed through float comparison: %v", different)
+	}
+	if got := CompareSubset(map[string]any{"damage": uint8(255)}, map[string]any{"damage": int8(-1)}, nil); len(got) == 0 {
+		t.Fatal("different signed byte value accepted as equal")
+	}
+}
