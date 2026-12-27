@@ -794,6 +794,7 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 	// 补导轮次（pendingTiles != nil）跳过这一趟：NBT 在第一轮已经写过，
 	// 重写只会拖慢收敛（实测补 2 片要额外跑 899 个实体，几十秒）。
 	degradedActorsBefore, degradedItemsBefore := a.conn.NBTDegradedActors(), a.conn.NBTDegradedItems()
+	stagedBefore, unconfirmedBefore := a.conn.NBTCommandStaged(), a.conn.NBTUnconfirmed()
 	if pendingTiles != nil {
 		load1Log("补导轮次：跳过 NBT 趟")
 	} else if n, err := a.writeAllNBT(path, origin, func(done, total int) {
@@ -824,6 +825,24 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		}
 		if degradedActors > 0 {
 			msg := fmt.Sprintf("  NBT 降级：%d 个容器的 %d 件复杂物品仅恢复ID/数量/Damage（自定义名/附魔/Lore/嵌套NBT等未恢复）", degradedActors, degradedItems)
+			uiEndLine("%s", msg)
+			load1Log("%s", msg)
+		}
+		staged := a.conn.NBTCommandStaged() - stagedBefore
+		unconfirmed := a.conn.NBTUnconfirmed() - unconfirmedBefore
+		if staged < 0 { // 重连后计数器重置
+			staged = a.conn.NBTCommandStaged()
+		}
+		if unconfirmed < 0 {
+			unconfirmed = a.conn.NBTUnconfirmed()
+		}
+		if staged > 0 {
+			msg := fmt.Sprintf("  命令方块安全staging：%d 个已改为需红石、不首tick执行；原自动设置未照搬", staged)
+			uiEndLine("%s", msg)
+			load1Log("%s", msg)
+		}
+		if unconfirmed > 0 {
+			msg := fmt.Sprintf("  NBT 待核验：%d 个方块实体仅确认写包返回，尚无服务端读回确认", unconfirmed)
 			uiEndLine("%s", msg)
 			load1Log("%s", msg)
 		}

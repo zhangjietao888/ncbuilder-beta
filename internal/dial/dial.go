@@ -184,6 +184,10 @@ type Conn struct {
 	// 被丢弃复杂 tag 的方块实体数及其中的物品数（会话累计）。
 	nbtDegradedActors atomic.Int64
 	nbtDegradedItems  atomic.Int64
+	// nbtCommandStaged：按安全策略强制成“需红石、不首tick”的命令方块数。
+	nbtCommandStaged atomic.Int64
+	// nbtUnconfirmed：仅确认写包返回、尚未经服务器读回验证的 BlockActorData 数。
+	nbtUnconfirmed atomic.Int64
 	// nearNBT 写 NBT 前是否先传送到方块附近
 	nearNBT bool
 	// cmdFail 服务端回报 executeResult=false 的条数（命令失败）

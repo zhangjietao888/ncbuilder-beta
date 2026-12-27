@@ -58,6 +58,7 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 			}); err != nil {
 				return fmt.Errorf("发送命令方块 BlockActorData 失败: %w", err)
 			}
+			c.nbtUnconfirmed.Add(1)
 			c.nbtSent.Add(1)
 			return nil
 		}
@@ -81,6 +82,7 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 		if err := c.WritePacket(pk); err != nil {
 			return fmt.Errorf("发送 CommandBlockUpdate（26/27）失败: %w", err)
 		}
+		c.nbtCommandStaged.Add(1)
 		c.nbtSent.Add(1)
 		return nil
 	}
@@ -145,6 +147,7 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 			}); err != nil {
 				return fmt.Errorf("发送容器 BlockActorData 失败: %w", err)
 			}
+			c.nbtUnconfirmed.Add(1)
 			c.nbtSent.Add(1)
 			return nil
 		}
@@ -247,6 +250,7 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 		if err := c.WritePacket(pk); err != nil {
 			return fmt.Errorf("发送 CommandBlockUpdate 失败: %w", err)
 		}
+		c.nbtCommandStaged.Add(1)
 		c.nbtSent.Add(1)
 		return nil
 	}
@@ -325,6 +329,7 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 		if werr := c.WritePacket(&packet.BlockActorData{Position: pos, NBTData: payload}); werr != nil {
 			return fmt.Errorf("写告示牌失败: %w", werr)
 		}
+		c.nbtUnconfirmed.Add(1)
 		c.nbtSent.Add(1)
 		return nil
 	}
@@ -336,6 +341,7 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 	}); err != nil {
 		return fmt.Errorf("发送 BlockActorData 失败: %w", err)
 	}
+	c.nbtUnconfirmed.Add(1)
 	c.nbtSent.Add(1)
 	return nil
 }
@@ -372,6 +378,12 @@ func (c *Conn) NBTDegradedActors() int64 { return c.nbtDegradedActors.Load() }
 
 // NBTDegradedItems 返回上述降级中受影响（带非空 tag）的物品条目数。
 func (c *Conn) NBTDegradedItems() int64 { return c.nbtDegradedItems.Load() }
+
+// NBTCommandStaged 返回被改成“需红石、不首 tick”的命令方块数。
+func (c *Conn) NBTCommandStaged() int64 { return c.nbtCommandStaged.Load() }
+
+// NBTUnconfirmed 返回只确认写包成功、未经读回验证的 BlockActorData 总数。
+func (c *Conn) NBTUnconfirmed() int64 { return c.nbtUnconfirmed.Load() }
 
 // nbtID 方块名 -> 方块实体 id（Bedrock 的 NBT id 字段，首字母大写）
 func nbtID(blockName string) string {
