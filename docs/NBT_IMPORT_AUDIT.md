@@ -76,6 +76,19 @@ ShulkerBox 90, Sign 50, Smoker 2, StructureBlock 18
 - `neomega-importer`（Go）：方块转换调用 neomega-core 的运行时方块表并生成 `BedrockString()`；支持 schematic/litematic/mcstructure/nbt，不读取 mcworld。其放置器是并发 setblock+重试，未发现完整容器 NBT 恢复。本地缓存的 neomega-core v0.0.4 探针确认输入楼梯布尔类型时输出 `waxed_weathered_cut_copper_stairs ["upside_down_bit"=true,"weirdo_direction"=1]`，说明完整方块定义可生成类型正确的命令状态；也发现二值属性误填2会报错，接入前需转换输入值而非盲目透传。
 - `ToolDelta`（Python）：`neo_conn.py` 的 `CommandBlockNBTData` 包含 Command/CustomName/TickDelay/ExecuteOnFirstTick/TrackOutput/ConditionalMode/Auto，`place_command_block` 通过 neomega 原生库传这些选项；包表确认 BlockActorData 服务端→客户端、CommandBlockUpdate 客户端→服务端。说明 nc 强制 NeedsRedstone=true/ExecuteOnFirstTick=false 是保守策略而非协议唯一能力。其封装中 `NeedRedStone=(not ConditionalMode)` 与 Auto 字段语义疑似错配，且仅看到命令方块接口，未发现完整容器 Items 写入 API；不能未经服务端读回就照抄字段映射。
 
+## 受控在线写入与重新导出读回（2026-12-27）
+
+经操作者授权，在租赁服远离开发现场的位置 `(60000,-60,60000)` 以 `--prefill=off` 导入考题 Standard_Attack_Sample5（不执行预清空），等待 NBT 趟结束，再用 nc `export` 重新导出服务端区域到 `_t1/live_probe_export/probe_readback@[60000,-60,60000]~[60133,-54,60054].mcworld`（93,883字节）。导出报告10903方块、899方块实体。入口侧临时构建输出：
+
+- 461个容器的8434件复杂物品仅恢复ID/数量/Damage；
+- 82个命令方块安全 staging（需红石、不首tick）；
+- 161个方块实体只确认写包返回、无读回确认；
+- 状态回执失败37条，其中辅助无对象5条不计建筑失败；未逐条归类其余32条，不能宣称全部命令服务端成功。
+
+对导出 mcworld 的899条 NBT 解码并与源存档逐类统计：19种 actor 的数量全部一致。命令方块样本的命令文本原样存在（含特殊字符），读回字段显示 `auto=0 TrackOutput=0`，与 staging 相符。物品 ID 与槽位数量大部分仍在，但源8850件中8434件非空 tag，读回复杂元数据大量丢失：例如 Chest 源4270件/4051带tag/942改名/637附魔/403 Lore，读回仍4270件但自定义名0、附魔0、Lore0；Barrel 源1894件/1881带tag，读回1894件；ShulkerBox 源2304件/2292带tag/570改名/2286 Lore，读回2304件但改名0、附魔0、Lore0。部分槽位 tag 是服务端自行补的最小字段，不能据此认为原 tag 恢复。
+
+因此默认 replaceitem “发送完成/槽位物品数存在”不等于复杂 NBT 保真；命令文本可随安全 staging 写入，但其设置并非原样自动模式。本次导出是读回证据，不保存进 Git 仓库，也没有把在线探针写入自动化默认流程。
+
 ## 属性类型来源审计
 
 对内嵌 `internal/blockmap` 的原始运行时映射逐项检查发现：楼梯、灯笼、门、木桶、干草块等属性默认值被生成成裸整数（`%#v` 为 `0x0`），布尔/枚举/整数类型信息已在映射生成阶段丢失。因此不能仅凭 `map[string]any` 的 Go 值类型判断该用 `true/false` 还是十进制整数。
