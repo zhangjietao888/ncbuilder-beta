@@ -106,3 +106,7 @@ ShulkerBox 90, Sign 50, Smoker 2, StructureBlock 18
 对内嵌 `internal/blockmap` 的原始运行时映射逐项检查发现：楼梯、灯笼、门、木桶、干草块等属性默认值被生成成裸整数（`%#v` 为 `0x0`），布尔/枚举/整数类型信息已在映射生成阶段丢失。因此不能仅凭 `map[string]any` 的 Go 值类型判断该用 `true/false` 还是十进制整数。
 
 本地后续修改（未发布）新增 `bedrock_property_types.go`：显式 `BooleanStateProperty` 声明在映射载入时把已知布尔属性恢复成真正的 Go `bool`，`CompleteBedrockStates` 因而把数字/字符串输入归一为布尔，最终序列化输出 `true/false`；`*_bits` 多点位字段仍保持整数。回归测试锁定楼梯、活板门位、木桶、灯笼、干草块的映射类型以及杠杆状态，最终序列化层继续兼容尚未覆盖的旧调用输入。
+
+## 历史命令方块抓包：网络 NBT 与持久化 NBT 的编码不同
+
+重新离线解码旧 `nc-src/.probe/nbtsamples`：导出 mcworld 内 Actor Raw 使用 `nbt.LittleEndian`（开头 `0a 00 00`），而历史包片段实际是 `nbt.NetworkLittleEndian`（varint 字符串长度）。换用正确编码后命令方块样本可解出完整 Compound，不是损坏 NBT。已将4条代表样本复制到 `internal/nbtx/testdata/historical_actors` 并新增 `historical_command_samples_test.go`：验证 `auto`、`LPRedstoneMode`、`LPCondionalMode`、`ExecuteOnFirstTick`、`TrackOutput` 可独立取值，命令正文精确保留（含特殊 Unicode 字符）。不能从 ConditionalMode 推导 Auto/NeedsRedstone，也不能把三个设置混成一个布尔。样本中的历史 TickDelay 曾出现516/233/522/1568/2018等异常值，`conditionMet`与`auto`并非恒等；它们只证明服务端回报字段的编码与独立性，不证明旧实验写入正确。尚未据此改动生产 staging。
