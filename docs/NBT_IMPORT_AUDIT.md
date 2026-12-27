@@ -1,0 +1,64 @@
+# 方块实体 NBT 恢复审计（beta6 之后）
+
+本文记录现状和后续工作边界，不把设计目标写成已经验证的能力。
+
+## 离线基准：Standard_Attack_Sample5
+
+`cmd/a/testdata/Standard_Attack_Sample5@[0,-64,0]~[133,-58,54].mcworld` 经 `building.Open` 读取后：
+
+| 项目 | 数量 |
+|---|---:|
+| 区域 | 134×7×55 |
+| 非空气方块 | 10903 |
+| Palette | 151 |
+| 方块实体 NBT | 899 |
+| command_block | 82 |
+| container | 523 |
+| sign | 103 |
+| other | 191 |
+
+`internal/building/mcworld_exam_test.go` 逐条检查坐标范围、Raw 非空、小端 NBT 可解码、存在非空 `id`。该测试只保证**读入层没有丢 NBT**，不代表写入服务器后完整恢复。
+
+进一步按原始 `id` 统计实际为：
+
+```text
+Banner 59, Barrel 106, BlastFurnace 4, BrewingStand 108, Chest 169,
+CommandBlock 82, Comparator 32, Crafter 26, Dispenser 4, Dropper 4,
+Furnace 4, HangingSign 53, Hopper 6, Jukebox 12, Lectern 70,
+ShulkerBox 90, Sign 50, Smoker 2, StructureBlock 18
+```
+
+原始 `Items` 数组包含顶层槽位、潜影盒等嵌套物品与其它复合数据中的物品，共统计到8850条；其中8434条带 `tag`，5636条带 `display`，4660条含 `Lore`，657条含 `ench`。`TestStandardAttackContainerMetadataInventory` 固定这些数量和全部实体 ID，确保以后不会把仅恢复物品 ID/数量/数据值当成复杂 NBT 已完整恢复。
+
+## 现有写入链路
+
+- `cmd/a/nbtpass.go` 在方块阶段之后逐条 `SendBlockNBT`，没有统一的成功回执账本，也没有逐实体读回。
+- 命令方块：旧格式 `CB` 使用 `CommandBlockUpdate`，源码始终设置 `NeedsRedstone=true`、`ExecuteOnFirstTick=false`，这是安全 staging，不是源设置的一比一恢复；标准包在该租赁服上的落库能力仍需按当前服务端版本重新核对。
+- 容器：`internal/dial/blocknbt.go` 默认使用 `replaceitem block ... slot.container ...`，只能填物品 ID、数量、数据值（Damage）；虽会解析自定义名称、附魔，但默认分支并不使用这些字段，Lore、纹饰及其它 tag 也不保留。`NC_CONTAINER_LEGIT=1` 才尝试物品堆栈请求链路，代码注释表明游戏点击行为不稳定，不能直接改为默认。
+- 告示牌：已有交互点击/编辑会话与 `BlockActorData` 分支，不能把它当成普通方块实体粗暴直写。
+- 其他方块实体：现有路径依赖 `BlockActorData` 或特定分支；未知字段是否被服务端接受没有统一预检。
+
+## 参考仓库可借鉴部分
+
+`_t1/references/Minecraft-Command-Simulator` 的 `src/importer/plan.ts`、`runner.ts`、`nbt/mcstructure.ts`：
+
+- 从 NBT 原始类型还原 states 类型；
+- 在写包前把容器槽、物品 NBT、命令方块、告示牌、结构方块分别建模；
+- 对不支持的字段明确列出降级项，而不是静默丢弃；
+- 写入后通过服务端回包核验（其具体通道需另行适配，不能仅凭参考仓库断言网易当前服务端行为相同）。
+
+该仓库明确不支持 `.mcworld`、`.schematic`、`.schem` 直接导入；它只能作为方块实体恢复层的参考。
+
+## 后续实施顺序
+
+1. 为方块属性引入明确的类型值（布尔、枚举字符串、整数），旧 NBT/表值只在入口归一化一次；命令序列化不再靠属性名猜测。
+2. 为 `BlockNBT` 建立离线预检：按 kind 解码必需字段，统计可无损恢复、降级恢复、必须拒绝三类。
+3. 容器复杂物品 NBT 不能静默降级为 `replaceitem`；应在计划阶段显式提示或尝试经实测接受的新通道，失败后保留回执。
+4. 命令方块、容器、告示牌的写入结果需要逐坐标读回或服务端确认；缺失确认不得计入“完整恢复”。
+5. 任何写入通道调整先做小规模实机探针，保留回滚；未确认前不更新版本号或正式 Release。
+
+## 属性类型来源审计
+
+对内嵌 `internal/blockmap` 的原始运行时映射逐项检查发现：楼梯、灯笼、门、木桶、干草块等属性默认值被生成成裸整数（`%#v` 为 `0x0`），布尔/枚举/整数类型信息已在映射生成阶段丢失。因此不能仅凭 `map[string]any` 的 Go 值类型判断该用 `true/false` 还是十进制整数。
+
+本地后续修改（未发布）新增 `bedrock_property_types.go`：显式 `BooleanStateProperty` 声明在映射载入时把已知布尔属性恢复成真正的 Go `bool`，`CompleteBedrockStates` 因而把数字/字符串输入归一为布尔，最终序列化输出 `true/false`；`*_bits` 多点位字段仍保持整数。回归测试锁定楼梯、活板门位、木桶、灯笼、干草块的映射类型以及杠杆状态，最终序列化层继续兼容尚未覆盖的旧调用输入。

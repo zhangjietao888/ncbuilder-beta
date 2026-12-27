@@ -116,13 +116,7 @@ func statesToBedrockMap(m map[string]any) string {
 // expects as true/false. Some legacy mapping paths represent these as integer
 // 0/1; emitting the numeric form rejects the entire fill/setblock.
 func isBedrockBooleanState(k string) bool {
-	switch k {
-	case "waterlogged", "hanging", "extinguished", "lit", "occupied", "snowy",
-		"signal_fire", "deprecated", "conditional", "powered", "open", "persistent",
-		"powered_bit", "open_bit", "upside_down_bit", "persistent_bit":
-		return true
-	}
-	return strings.HasSuffix(k, "_bit")
+	return blockmap.BooleanStateProperty(k)
 }
 
 func formatBedrockStateValue(k string, v any) string {

@@ -19,8 +19,8 @@ func TestLeverDirectionNormalization(t *testing.T) {
 		if _, bad := got["facing_direction"]; bad {
 			t.Errorf("legacy facing_direction was not removed: %#v", got)
 		}
-		if got["open_bit"] != 1 {
-			t.Errorf("open_bit true => %#v, want numeric 1", got["open_bit"])
+		if got["open_bit"] != true {
+			t.Errorf("open_bit true => %#v, want typed bool true", got["open_bit"])
 		}
 	}
 }

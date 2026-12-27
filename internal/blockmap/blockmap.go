@@ -65,6 +65,7 @@ func load() {
 			loadErr = fmt.Errorf("gob 解码失败: %w", err)
 			return
 		}
+		restoreBooleanTypes(&m)
 		mapping = &m
 		// 修补 MCRidToNEMCRid：生成表时未映射的位置留的是 0，
 		// 但 0 是蓝蜡烛（blue_candle）的合法 NEMC id，会混淆。
