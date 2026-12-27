@@ -793,6 +793,7 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 	//
 	// 补导轮次（pendingTiles != nil）跳过这一趟：NBT 在第一轮已经写过，
 	// 重写只会拖慢收敛（实测补 2 片要额外跑 899 个实体，几十秒）。
+	degradedActorsBefore, degradedItemsBefore := a.conn.NBTDegradedActors(), a.conn.NBTDegradedItems()
 	if pendingTiles != nil {
 		load1Log("补导轮次：跳过 NBT 趟")
 	} else if n, err := a.writeAllNBT(path, origin, func(done, total int) {
@@ -811,6 +812,21 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		}
 	} else {
 		uiRelease("nbt")
+	}
+	if pendingTiles == nil {
+		// 只报告本趟实际走纯 replaceitem 并丢掉复杂 item tag 的容器。
+		// 成功的 FillContainer/整份 BlockActorData 实验通道不计入。
+		degradedActors := a.conn.NBTDegradedActors() - degradedActorsBefore
+		degradedItems := a.conn.NBTDegradedItems() - degradedItemsBefore
+		if degradedActors < 0 { // 本趟发生重连，新连接计数器从零开始
+			degradedActors = a.conn.NBTDegradedActors()
+			degradedItems = a.conn.NBTDegradedItems()
+		}
+		if degradedActors > 0 {
+			msg := fmt.Sprintf("  NBT 降级：%d 个容器的 %d 件复杂物品仅恢复ID/数量/Damage（自定义名/附魔/Lore/嵌套NBT等未恢复）", degradedActors, degradedItems)
+			uiEndLine("%s", msg)
+			load1Log("%s", msg)
+		}
 	}
 
 	// 自动导出检查已按要求删除：load1 只执行方块/NBT 发送，不再调用

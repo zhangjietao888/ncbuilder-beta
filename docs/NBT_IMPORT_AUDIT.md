@@ -59,7 +59,9 @@ ShulkerBox 90, Sign 50, Smoker 2, StructureBlock 18
 
 ## 容器降级预检
 
-新增离线分析器 `internal/dial/nbt_fidelity.go` 的 `InspectContainerNBT` / `ContainerFidelity.DegradationNotice`：只读 BlockActorData 的 `Items` 列表，统计总物品、带非空 `tag`、自定义名称、附魔、Lore、嵌套 `Items`。纯普通物品返回空通知；存在复杂 tag 时生成“仅恢复 ID/数量/Damage，将丢弃 N 件物品复杂 NBT”的明确说明。合成 NBT 测试覆盖各字段，并用考题存档验证全量8850件、8434带tag、657附魔、4660 Lore均被识别。该分析器目前是离线预检 API，尚未接入导入进度条/统计汇总，也没有因此改变默认写入通道。
+新增分析器 `internal/dial/nbt_fidelity.go` 的 `InspectContainerNBT` / `ContainerFidelity.DegradationNotice`：只读 BlockActorData 的 `Items` 列表，统计总物品、带非空 `tag`、自定义名称、附魔、Lore、嵌套 `Items`。纯普通物品返回空通知；存在复杂 tag 时生成“仅恢复 ID/数量/Damage，将丢弃 N 件物品复杂 NBT”的明确说明。合成 NBT 测试覆盖各字段，并用考题存档验证全量8850件、8434带tag、657附魔、4660 Lore均被识别。
+
+该预检已接入真实默认写入分支：只有最终确实走纯 `replaceitem`（包括实验通道失败后的回退）且物品带复杂 tag 时，连接才累计降级容器数与受影响物品数；默认以外的首个旧格式 BDX 物品列表、成功走 `FillContainer` 或整份 `BlockActorData` 的容器不计入。`load1` 在整份 NBT 趟结束后输出并记录本次新增的降级汇总，例如“N 个容器的 M 件复杂物品仅恢复ID/数量/Damage”。这是可见的降级告警，不会把未恢复的 NBT 宣称为成功；它没有改变写入通道，也不等同于读回验证。
 
 ## 属性类型来源审计
 

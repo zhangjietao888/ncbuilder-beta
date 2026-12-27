@@ -182,6 +182,14 @@ func (c *Conn) SendBlockNBT(nb building.BlockNBT, worldX, worldY, worldZ int) er
 				}
 			}
 		}
+		// 到这里确定实际写入通道是纯 replaceitem（包含实验通道失败后的回退）。
+		// 只统计真正被丢弃的复杂物品 tag，避免把成功走 FillContainer 的容器算成降级。
+		fidelity := InspectContainerNBT(m)
+		if fidelity.Lossy() {
+			c.nbtDegradedActors.Add(1)
+			c.nbtDegradedItems.Add(int64(fidelity.Tagged))
+			c.logf("[NBT降级] (%d,%d,%d) %s", worldX, worldY, worldZ, fidelity.DegradationNotice())
+		}
 		for _, it := range items {
 			name := strings.TrimSpace(it.Name)
 			if name == "" || it.Count <= 0 || strings.HasSuffix(name, ":air") || name == "air" {
@@ -358,6 +366,12 @@ func cmdBlockArg(name string) string {
 
 // NBTSent 已写入的 NBT 方块数
 func (c *Conn) NBTSent() int64 { return c.nbtSent.Load() }
+
+// NBTDegradedActors 返回当前连接中实际降级为纯 replaceitem 且丢弃了物品 tag 的容器数。
+func (c *Conn) NBTDegradedActors() int64 { return c.nbtDegradedActors.Load() }
+
+// NBTDegradedItems 返回上述降级中受影响（带非空 tag）的物品条目数。
+func (c *Conn) NBTDegradedItems() int64 { return c.nbtDegradedItems.Load() }
 
 // nbtID 方块名 -> 方块实体 id（Bedrock 的 NBT id 字段，首字母大写）
 func nbtID(blockName string) string {
