@@ -57,6 +57,10 @@ ShulkerBox 90, Sign 50, Smoker 2, StructureBlock 18
 4. 命令方块、容器、告示牌的写入结果需要逐坐标读回或服务端确认；缺失确认不得计入“完整恢复”。
 5. 任何写入通道调整先做小规模实机探针，保留回滚；未确认前不更新版本号或正式 Release。
 
+## 容器降级预检
+
+新增离线分析器 `internal/dial/nbt_fidelity.go` 的 `InspectContainerNBT` / `ContainerFidelity.DegradationNotice`：只读 BlockActorData 的 `Items` 列表，统计总物品、带非空 `tag`、自定义名称、附魔、Lore、嵌套 `Items`。纯普通物品返回空通知；存在复杂 tag 时生成“仅恢复 ID/数量/Damage，将丢弃 N 件物品复杂 NBT”的明确说明。合成 NBT 测试覆盖各字段，并用考题存档验证全量8850件、8434带tag、657附魔、4660 Lore均被识别。该分析器目前是离线预检 API，尚未接入导入进度条/统计汇总，也没有因此改变默认写入通道。
+
 ## 属性类型来源审计
 
 对内嵌 `internal/blockmap` 的原始运行时映射逐项检查发现：楼梯、灯笼、门、木桶、干草块等属性默认值被生成成裸整数（`%#v` 为 `0x0`），布尔/枚举/整数类型信息已在映射生成阶段丢失。因此不能仅凭 `map[string]any` 的 Go 值类型判断该用 `true/false` 还是十进制整数。
