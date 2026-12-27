@@ -107,9 +107,61 @@ func statesToBedrockMap(m map[string]any) string {
 	sort.Strings(keys)
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf(`"%s"=%s`, k, formatStateValue(m[k])))
+		parts = append(parts, fmt.Sprintf(`"%s"=%s`, k, formatBedrockStateValue(k, m[k])))
 	}
 	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// isBedrockBooleanState reports properties which Bedrock's command parser
+// expects as true/false. Some legacy mapping paths represent these as integer
+// 0/1; emitting the numeric form rejects the entire fill/setblock.
+func isBedrockBooleanState(k string) bool {
+	switch k {
+	case "waterlogged", "hanging", "extinguished", "lit", "occupied", "snowy",
+		"signal_fire", "deprecated", "conditional", "powered", "open", "persistent",
+		"powered_bit", "open_bit", "upside_down_bit", "persistent_bit":
+		return true
+	}
+	return strings.HasSuffix(k, "_bit")
+}
+
+func formatBedrockStateValue(k string, v any) string {
+	if !isBedrockBooleanState(k) {
+		return formatStateValue(v)
+	}
+	if b, ok := v.(bool); ok {
+		return strconv.FormatBool(b)
+	}
+	if n, ok := asStateNumber(v); ok {
+		return strconv.FormatBool(n != 0)
+	}
+	return formatStateValue(v)
+}
+
+func asStateNumber(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int8:
+		return int64(n), true
+	case int16:
+		return int64(n), true
+	case int32:
+		return int64(n), true
+	case int64:
+		return n, true
+	case uint8:
+		return int64(n), true
+	case uint16:
+		return int64(n), true
+	case uint32:
+		return int64(n), true
+	case uint64:
+		return int64(n), true
+	case float64:
+		return int64(n), true
+	}
+	return 0, false
 }
 
 // formatStateValue 把 Go 值写成 Bedrock 认的形式
@@ -118,10 +170,7 @@ func formatStateValue(v any) string {
 	case string:
 		return `"` + t + `"`
 	case bool:
-		if t {
-			return "1"
-		}
-		return "0"
+		return strconv.FormatBool(t)
 	case int:
 		return strconv.Itoa(t)
 	case int32:
@@ -190,11 +239,22 @@ func modernizeBlock(name, statesJSON string) string {
 		return ""
 	}
 	newStates = blockmap.CompleteBedrockStates(newName, newStates)
-	// 网易实机回执：不仅 legacy_data 楼梯，标准规范化的
-	// spruce_stairs ["upside_down_bit"=0,"weirdo_direction"=...] 也被拒绝。
-	// 朝向状态当前没有经验证的网易写法，所有楼梯统一退回基础方块名，
-	// 保证方块能落地；不能继续发送服务端必然拒绝的 canonical 朝向。
-	if strings.HasSuffix(strings.TrimPrefix(strings.ToLower(newName), "minecraft:"), "_stairs") {
+	// 网易当前方块表与旧 NEMC 映射的兼容回退（直接 setblock 回执验证）：
+	// dirt_path 在该服仍叫 grass_path；hay_block 不接受 deprecated 属性；
+	// 扁平化后的彩色床名/potted_* 不被识别，分别退回可放置的 bed/flower_pot。
+	// 回退保留位置与家具占位，但会丢颜色/花盆内植物和床朝向。
+	bareNew := strings.TrimPrefix(strings.ToLower(newName), "minecraft:")
+	if bareNew == "dirt_path" {
+		newName = "minecraft:grass_path"
+		newStates = map[string]any{}
+	} else if bareNew == "hay_block" {
+		delete(newStates, "deprecated")
+	} else if strings.HasSuffix(bareNew, "_bed") || strings.HasPrefix(bareNew, "potted_") {
+		if strings.HasSuffix(bareNew, "_bed") {
+			newName = "minecraft:bed"
+		} else {
+			newName = "minecraft:flower_pot"
+		}
 		newStates = map[string]any{}
 	}
 	if pseudoTorch {
@@ -202,10 +262,12 @@ func modernizeBlock(name, statesJSON string) string {
 	}
 	switch pseudoKind {
 	case "stairs":
-		// 20条/秒的全新坐标实机回执：带 upside_down_bit/weirdo_direction 的楼梯仍被
-		// 网易服务端拒绝，而同轮 slab/torch 已被接受。楼梯先退回无状态的基础方块名，
-		// 至少保证方块落地；朝向修复需继续用回执验证其他状态键。
-		newStates = map[string]any{}
+		// 游戏直接 setblock 验证：Bedrock 的布尔状态必须写 true/false，数值 1/0
+		// 会整条被拒。补全 canonical 方向并用布尔字面量输出，不再剥掉楼梯朝向。
+		newStates = map[string]any{
+			"upside_down_bit":  (pseudoData & 4) != 0,
+			"weirdo_direction": pseudoData & 3,
+		}
 	case "slab":
 		// 文件里的 legacy_data 并非标准 Bedrock aux（出现 8/12 等组合）。
 		// 无法可靠还原上下半时使用 canonical 默认 bottom，并保留带命名空间的键。

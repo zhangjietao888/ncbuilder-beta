@@ -69,11 +69,27 @@ func TestModernizeBlock(t *testing.T) {
 	}
 }
 
-func TestStandardStairCanonicalStateFallsBackToPlainBlock(t *testing.T) {
-	// Live NetEase receipt rejected this canonical state even without legacy_data.
-	// Until a server-accepted orientation form is found, stairs must be plain.
+func TestStandardStairCanonicalStateUsesBooleanLiterals(t *testing.T) {
+	// NetEase accepts canonical stair states when boolean properties are written
+	// as true/false. Numeric 1/0 was the reason the whole command was rejected.
 	got := modernizeBlock("spruce_stairs", `["upside_down_bit":0,"weirdo_direction":1]`)
-	if got != "minecraft:spruce_stairs" {
-		t.Fatalf("spruce stair state still sent to server: got %q", got)
+	want := `minecraft:spruce_stairs["upside_down_bit"=false,"weirdo_direction"=1]`
+	if got != want {
+		t.Fatalf("spruce stair state=%q want %q", got, want)
+	}
+}
+
+func TestBedrockBooleanStatesAreTrueFalseNotNumeric(t *testing.T) {
+	cases := []struct{ name, states, want string }{
+		{"minecraft:lantern", `["hanging":true]`, `minecraft:lantern["hanging"=true]`},
+		{"minecraft:hay_block", `["deprecated":false,"pillar_axis":"y"]`, `minecraft:hay_block["pillar_axis"="y"]`},
+		{"minecraft:dirt_path", `[]`, `minecraft:grass_path`},
+		{"minecraft:red_bed", `["minecraft:cardinal_direction":"west"]`, `minecraft:bed`},
+		{"minecraft:potted_cherry_sapling", `[]`, `minecraft:flower_pot`},
+	}
+	for _, c := range cases {
+		if got := modernizeBlock(c.name, c.states); got != c.want {
+			t.Errorf("modernizeBlock(%s,%s)=%q want %q", c.name, c.states, got, c.want)
+		}
 	}
 }

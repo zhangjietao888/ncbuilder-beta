@@ -29,7 +29,7 @@ func TestLegacyDataPseudoStates(t *testing.T) {
 		{"minecraft:torch[legacy_data=1]", `minecraft:torch["torch_facing_direction"="west"]`},
 		{"minecraft:torch[legacy_data=2]", `minecraft:torch["torch_facing_direction"="east"]`},
 		{"minecraft:stone[legacy_data=0]", "minecraft:stone"},
-		{"minecraft:stone_brick_stairs[legacy_data=4]", "minecraft:stone_brick_stairs"},
+		{"minecraft:stone_brick_stairs[legacy_data=4]", `minecraft:stone_brick_stairs["upside_down_bit"=true,"weirdo_direction"=0]`},
 		{"minecraft:smooth_stone_slab[legacy_data=12]", `minecraft:smooth_stone_slab["minecraft:vertical_half"="bottom"]`},
 		{"minecraft:smooth_stone_slab[legacy_data=4]", `minecraft:smooth_stone_slab["minecraft:vertical_half"="bottom"]`},
 		{"minecraft:smooth_stone_slab[legacy_data=8]", `minecraft:smooth_stone_slab["minecraft:vertical_half"="bottom"]`},
