@@ -267,8 +267,27 @@ func modernizeBlock(name, statesJSON string) string {
 		growth, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(states["age"])))
 		newStates = map[string]any{"growth": growth}
 	} else if strings.HasSuffix(bareNew, "_door") {
-		// 旧映射将上下两半都标成 upper_block_bit=false；按源 half 重写。
-		newStates["upper_block_bit"] = strings.EqualFold(fmt.Sprint(states["half"]), "upper")
+		// 网易该版本门使用 direction 0东/1南/2西/3北，带 namespaced
+		// cardinal_direction 的格式会被整条拒绝；上下半独立保留。
+		dir := 0
+		switch strings.ToLower(fmt.Sprint(states["facing"])) {
+		case "south":
+			dir = 1
+		case "west":
+			dir = 2
+		case "north":
+			dir = 3
+		}
+		newStates = map[string]any{
+			"direction":       dir,
+			"door_hinge_bit":  strings.EqualFold(fmt.Sprint(states["hinge"]), "right"),
+			"open_bit":        strings.EqualFold(fmt.Sprint(states["open"]), "true"),
+			"upper_block_bit": strings.EqualFold(fmt.Sprint(states["half"]), "upper"),
+		}
+	} else if bareNew == "anvil" || bareNew == "chipped_anvil" || bareNew == "damaged_anvil" {
+		// 该服务端接受无状态 anvil（方向会丢），namespaced cardinal 状态会被拒。
+		newName = "minecraft:" + bareNew
+		newStates = map[string]any{}
 	} else if strings.HasPrefix(bareNew, "potted_") {
 		newName = "minecraft:flower_pot"
 		newStates = map[string]any{}

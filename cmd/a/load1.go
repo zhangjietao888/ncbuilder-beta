@@ -739,10 +739,18 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 			load1Info("\n  第 %d 片下发中断（普通方块）: %v\n", ti+1, err)
 			return err
 		}
+		// SendCommand 只确认写出，不等待服务端执行完该批命令。给支撑层留出
+		// 处理时间，避免依附方块到达时地面尚未生成而弹出为掉落物。
+		if len(attachedGroups)+len(upperGroups) > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
 		// 依附型必须在支撑方块落地之后再发
 		if err := runGroups(attachedGroups); err != nil {
 			load1Info("\n  第 %d 片下发中断（依附型）: %v\n", ti+1, err)
 			return err
+		}
+		if len(upperGroups) > 0 {
+			time.Sleep(500 * time.Millisecond)
 		}
 		// 门上半、床头、高草上半必须在对应的下半/床脚落地之后发送。
 		if err := runGroups(upperGroups); err != nil {
