@@ -186,6 +186,8 @@ type Conn struct {
 	cmdFail atomic.Int64
 	// cmdEcho 服务端回来的命令回执条数
 	cmdEcho atomic.Int64
+	// auxFail 只统计确实无害的辅助无操作（清理不存在的 ncbuild、空场景清掉落物）
+	auxFail atomic.Int64
 	// lastRecv 最后一次收到服务端包的时间（纳秒），用来判断"假死"
 	lastRecv atomic.Int64
 
@@ -418,7 +420,9 @@ func (c *Conn) heartbeatLoop(ch <-chan []byte) {
 						// "kill @e[type=item]" 必然回 executeResult=false
 						// （选择器匹配不到实体），但这不是导入失败。
 						// 之前它被算进失败数，一份干净的建筑也显示「失败 3 条」。
-						if cs, _ := cmd.(string); !isNoopFailCmd(cs) {
+						if cs, _ := cmd.(string); isAuxFailCmd(cs) {
+							c.auxFail.Add(1)
+						} else {
 							c.cmdFail.Add(1)
 						}
 						c.Logf("[fail] %v", cmd)
@@ -1318,6 +1322,9 @@ func (c *Conn) SetCmdOutput(fn func(cmd, msg string)) {
 // CmdFail 服务端回报 executeResult=false 的命令条数
 func (c *Conn) CmdFail() int64 { return c.cmdFail.Load() }
 
+// CmdAuxFail 辅助维护命令无对象可操作的失败数
+func (c *Conn) CmdAuxFail() int64 { return c.auxFail.Load() }
+
 // CmdEcho 服务端回来的命令回执条数
 func (c *Conn) CmdEcho() int64 { return c.cmdEcho.Load() }
 
@@ -1585,10 +1592,16 @@ func defaultSkinResourcePatch() string {
 //
 // 目前只有清理掉落物这一条：kill @e[type=item] 在没有掉落物时
 // 选择器匹配不到实体，服务端返回 executeResult=false，属于正常现象。
-func isNoopFailCmd(cmd string) bool {
+func isAuxFailCmd(cmd string) bool {
 	c := strings.TrimSpace(cmd)
 	if strings.HasPrefix(c, "/") {
 		c = c[1:]
+	}
+	// 只有“删除已经不存在的 ncbuild”才是无害无操作。
+	// tickingarea add ... ncbuild 返回 false 表示常加载区没有创建成功，
+	// 后续方块可能全部发到未加载区块，绝不能归入无害辅助失败。
+	if strings.HasPrefix(c, "tickingarea remove ncbuild") {
+		return true
 	}
 	if !strings.HasPrefix(c, "kill ") {
 		return false

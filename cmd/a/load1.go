@@ -115,13 +115,20 @@ func parseLoadInlineOptions(args []string) ([]string, loadInlineOptions, error) 
 
 // cmdLoad1 解析参数后交给 runLoad1
 func (a *App) cmdLoad1(args []string) error {
-	return a.cmdLoad1Policy(args, false)
+	return a.cmdLoad1Policy(args, importRetrySingle)
 }
 
-// cmdLoad1Policy 是单栋导入实现。persistent=true 供批量队列使用：
-// 连接中断、鉴权刷新、网络异常时保留当前建筑和断点，无限重连续导；
-// 只有文件/格式/凭据缺失这类永久错误才返回给队列跳过。用户 stop 仍立即取消。
-func (a *App) cmdLoad1Policy(args []string, persistent bool) error {
+type importRetryMode int
+
+const (
+	importRetrySingle importRetryMode = iota // 单栋 load：最多10次尝试
+	importRetrySkip                          // 批量默认：本栋掉线/异常计数后跳过，下一栋重新等待连接
+)
+
+// cmdLoad1Policy 是单栋/批量共用的导入入口。批量默认使用 importRetrySkip：
+// 任一本栋掉线、发送失败或解析/状态异常，立即返回给批量调度器记异常并跳过；
+// 调度器在下一栋开始前等待/执行重连，不会在同一条坏连接上连续跳过后面所有栋。
+func (a *App) cmdLoad1Policy(args []string, mode importRetryMode) error {
 	if len(args) < 1 {
 		return fmt.Errorf("用法：load <文件> [set] <x> <y> <z> [速度] [--prefill=on|off]")
 	}
@@ -208,12 +215,14 @@ func (a *App) cmdLoad1Policy(args []string, persistent bool) error {
 		devLogf("IMPORT_RETRY", "task=%q attempt=%d err=%v", path, attempt, err)
 		a.noteImportKick()
 		a.resumePending.Store(true) // 连接层打断：登记，重连后可自动续导
-		if persistent {
-			fmt.Printf("\n  [批量] 当前建筑不跳过：连接异常，自动重连后续导（第 %d 次重试）：%v\n", attempt, err)
-			devLogf("BATCH_RETRY", "job=%q attempt=%d keep_current=true err=%v", path, attempt, err)
+		if mode == importRetrySkip {
+			a.resumePending.Store(false)
+			devLogf("BATCH_SKIP", "job=%q attempt=%d err=%v", path, attempt, err)
+			fmt.Printf("  [批量] 本栋已跳过，准备重连后继续下一栋：%v\n", err)
+			return fmt.Errorf("当前建筑异常/掉线，已跳过: %w", err)
 		}
 		load1Info("  导入中途被打断：%v\n", err)
-		if !persistent && attempt >= 10 {
+		if attempt >= 10 {
 			break
 		}
 	}
@@ -608,9 +617,11 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		taZ0 := origin[2] + r.Z0
 		taX1 := origin[0] + r.X1 - 1
 		taZ1 := origin[2] + r.Z1 - 1
+		// 先清掉上一片可能残留的常加载区。批量里上一栋已结束，机器人可能还
+		// 停在上一栋；必须先 tp 到新建筑，再为新建筑创建常加载区，最后才开始
+		// 预清空和放置。原来的 add→tp 顺序会在机器人尚未到达新址时先占区，
+		// 出现旧地点/新区域初始化竞态。
 		_ = a.conn.SendCommand("tickingarea remove ncbuild")
-		_ = a.conn.SendCommand(fmt.Sprintf("tickingarea add %d 0 %d %d 200 %d ncbuild", taX0, taZ0, taX1, taZ1))
-
 		if err := mover.Teleport(cx, tpY, cz); err != nil {
 			// 传送失败不中止：继续在这片用当前站位下发
 			load1Info("\n  第 %d 片传送失败（%v），沿用当前站位\n", ti+1, err)
@@ -628,6 +639,9 @@ func (a *App) runLoad1From(path string, origin [3]int, resume bool, startOverrid
 		if settle > 0 {
 			time.Sleep(settle)
 		}
+		// tp 已经发出并等待落点稳定；现在才为新址建立常加载区。
+		_ = a.conn.SendCommand(fmt.Sprintf("tickingarea add %d 0 %d %d 200 %d ncbuild", taX0, taZ0, taX1, taZ1))
+		time.Sleep(250 * time.Millisecond)
 		// 统一预处理：本片范围内先用 stone fill 填满，再用 air replace stone 清空；
 		// 分批受命令限额保护，之后才开始真正的建筑方块放置。
 		if a.prefillOff {

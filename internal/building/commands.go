@@ -259,7 +259,10 @@ func paletteName(v *Volume, idx int) string {
 			return stripMinecraftNS(base + " " + fixed)
 		}
 		if strings.HasPrefix(st, `["`) {
-			return stripMinecraftNS(base + " " + st)
+			// 已经是 Bedrock 状态串：只去掉方块名的命名空间。
+			// 状态键里的命名空间必须保留（如 "minecraft:vertical_half"），
+			// 不能对整个字符串 stripMinecraftNS，否则会生成服务端拒绝的裸键。
+			return strings.TrimPrefix(base, "minecraft:") + " " + st
 		}
 	}
 
@@ -270,7 +273,9 @@ func paletteName(v *Volume, idx int) string {
 			return stripMinecraftNS(LegacyName(id, data))
 		}
 	}
-	return stripMinecraftNS(n)
+	// 上面 modernizeBlock 生成的现代 Bedrock 规格已经规范；仅剥掉方块名前缀，
+	// 保留状态键自带的命名空间。
+	return strings.TrimPrefix(n, "minecraft:")
 }
 
 // stripMinecraftNS 去掉命令里方块规格的 minecraft: 命名空间——方块名和

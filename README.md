@@ -14,9 +14,19 @@
 
 网易《我的世界》中国版租赁服的建筑导入导出工具。命令行程序，二进制名 `nc`。
 
-当前版本：`nc 1.0.2 beta5`
+当前版本：`nc 1.0.2 beta6`
 
 把一个本地建筑文件按片导入租赁服世界，并按需把服务端区域导出为 `.mcworld`。
+
+## 1.0.2 beta6：方块状态热修、先传送后建常加载区、批量失败即跳过
+
+- **Sponge/legacy_data 状态修复**：流式 `.schem` 调色板与整文件路径统一走现代状态规范化；处理非标准 `legacy_data` 火把、台阶、楼梯，保留 Bedrock 状态键的命名空间。没有验证出网易接受写法的楼梯统一回退基础方块名，先保证可放置，楼梯朝向会丢失。
+- **批量异常默认跳过**：批处理中任一本栋掉线、发送失败、解析失败或状态异常，计入异常并直接跳到下一栋，不再无限重连同一栋；若连接已经断开，下一栋开始前先等待重连，避免级联跳过。单栋 `load` 仍保留最多10次重试。
+- **先 TP、后建常加载区**：每片先清理旧 `ncbuild`，TP 到目标片并等待固定沉降时间，再创建常加载区，等待后执行预清空和放置，最后清理常加载区。修复原先先 `tickingarea add` 再 TP 的初始化顺序。
+- **辅助失败分类**：只有删除不存在的 `ncbuild`、空场景清掉落物属于无害无操作；`tickingarea add` 失败不再被当作辅助无操作隐藏。
+- 保留 beta5 的块/命令双层限速、默认预清空与 `--prefill=off`、批内静默断线现场落盘、断点续导和手动导出。
+- 已知限制：仍是发送侧进度统计，不等同于全量导出逐格校验；复杂方块状态（例如部分门）仍可能被网易拒绝；大体积建筑和大批量全量运行尚未完成逐栋核验。
+- 详细说明见 [`更新报告-1.0.2-beta6.md`](更新报告-1.0.2-beta6.md)。
 
 ## 1.0.2 beta5：批量静默断线自动恢复与启动提示清理
 
@@ -97,7 +107,7 @@ Linux     /usr/local/bin/nc（有写权限时）或 ~/.local/bin/nc
 装指定版本：
 
 ```sh
-NC_VERSION=v1.0.2-beta5 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
+NC_VERSION=v1.0.2-beta6 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 不联网时先手动下 tar.gz，再本地装：
@@ -130,7 +140,7 @@ nc -v
 输出三行：
 
 ```
-nc 1.0.2 beta5
+nc 1.0.2 beta6
 构建时间：2026-12-26T18:11:53+08:00
 目标平台：linux/arm64
 ```

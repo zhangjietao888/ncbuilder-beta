@@ -346,7 +346,29 @@ func runBatchOne(a *App, args []string) (err error) {
 			devLogf("BATCH", "PANIC err=%v stack=%s", err, string(debug.Stack()))
 		}
 	}()
-	return a.cmdLoad1Policy(args, true)
+	return a.cmdLoad1Policy(args, importRetrySkip)
+}
+
+// ensureBatchConnection 确保上一栋被跳过以后连接确实恢复，再开始下一栋。
+// 不能因为连接已 dead 就直接继续循环，否则下一栋也会在发送时立刻失败，
+// 造成整批任务级联跳过。reconnect 内部有互斥与健康复核，可和看门狗安全配合。
+func (a *App) ensureBatchConnection() error {
+	if a.conn != nil && !a.conn.Dead() {
+		return nil
+	}
+	fmt.Println("  [批量] 上一栋因连接异常跳过；先重连，再开始下一栋")
+	for {
+		if importCancelled() {
+			return errCancelled
+		}
+		if err := a.reconnect(); err == nil && a.conn != nil && !a.conn.Dead() {
+			fmt.Println("  [批量] 重连成功，继续下一栋")
+			return nil
+		}
+		if sleepCancelable(5 * time.Second) {
+			return errCancelled
+		}
+	}
 }
 
 // runBatchResumeOne 恢复在途批次时优先沿用当前栋的 checkpoint（同一份已导片进度），
@@ -454,6 +476,19 @@ func (a *App) runBatchQueue() {
 		batchMu.Unlock()
 		fmt.Printf("\n  [批量] (%d/%d) 开始：%s\n", done+1, total, job.Label)
 		devLogf("BATCH", "START index=%d/%d job=%q args=%q", done+1, total, job.Label, job.Args)
+		if err := a.ensureBatchConnection(); err != nil {
+			if isCancelled(err) {
+				batchMu.Lock()
+				batchQueue = nil
+				batchTotal, batchDone, batchOK, batchFail = 0, 0, 0, 0
+				batchCurrent = nil
+				batchSilentDrop = false
+				batchMu.Unlock()
+				clearBatchDiskState()
+				fmt.Println("  [批量] 已停止，剩余任务不再执行。")
+				return
+			}
+		}
 		a.resumePending.Store(false)
 		var err error
 		if job.Resume {
@@ -493,6 +528,9 @@ func (a *App) runBatchQueue() {
 			fmt.Printf("  [批量] 成功：%s\n", job.Label)
 		} else {
 			batchFail++
+			// 本栋已经明确计异常并跳过，不能保留“静默掉线待恢复当前栋”的
+			// 标记，否则下次启动可能把已跳过的任务重新放到队首。
+			batchSilentDrop = false
 			saveBatchStateLocked()
 			batchMu.Unlock()
 			devLogf("BATCH", "ERROR_SKIP index=%d/%d job=%q err=%v", done+1, total, job.Label, err)

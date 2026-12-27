@@ -1200,7 +1200,14 @@ func spongePalette(sd *schemData) ([]string, []int32) {
 		if n == "" || isAirName(n) {
 			continue
 		}
-		pal = append(pal, n)
+		// 分片/流式导入实际走这里，必须与整文件 assembleSponge 一样做现代转换。
+		// 之前直接保留原始 Sponge key，导致命令带 [legacy_data=N] 后缀或未知状态，
+		// 服务端逐条拒绝，但导入器仍按已发块数报告“完成”。
+		normalized := modernizeBlock(n, "")
+		if normalized == "" {
+			continue
+		}
+		pal = append(pal, normalized)
 		toVol[i] = int32(len(pal) - 1)
 	}
 	return pal, toVol

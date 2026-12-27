@@ -1072,6 +1072,7 @@ func (a *App) startWatchdog() {
 			fmt.Println("  已重连，可以继续操作")
 			// 只有当导入任务是被异常断开打断的，才自动续导；
 			// 仅仅是残留一份没导完的断点不触发（那是用户自己没继续）。
+			autoResumed := false
 			if a.resumePending.Load() && shouldAutoResume(true, loadCheckpoint(), a.serverCode) && !a.busy.Load() {
 				a.resumePending.Store(false)
 				fmt.Println("  (restart) 导入任务被异常断开，自动续导...")
@@ -1088,7 +1089,16 @@ func (a *App) startWatchdog() {
 				}) {
 					// 旧任务还没完全退出（beginTask 失败）：保留标记，下一轮看门狗再试
 					a.resumePending.Store(true)
+				} else {
+					autoResumed = true
 				}
+			}
+			// reconnect 和后续日志是在看门狗 goroutine 里打印的，不经过 REPL 的
+			// 下一轮循环；如果此时空闲，必须主动补回 nc>。否则输入光标会停在
+			// “已重连，可以继续操作”下一行，命令能用但界面像卡死一样没有提示符。
+			// 有导入接管时由任务自己的完成/停止路径负责提示符，不能重复打印。
+			if !autoResumed && !a.busy.Load() && !importRunning() {
+				uiPrompt("  \x1b[32mnc>\x1b[0m ")
 			}
 		}
 	}()
@@ -1682,6 +1692,9 @@ func (a *App) printStatus() {
 	// 回执/失败只统计本次连接（重连后清零），这样多轮导入不会互相污染
 	fmt.Printf("  位置 %.1f %.1f %.1f  回执 %d 条  失败 %d 条（本次连接）\n",
 		x, y, z, a.conn.CmdEcho(), a.conn.CmdFail())
+	if n := a.conn.CmdAuxFail(); n > 0 {
+		fmt.Printf("  辅助命令无对象可操作 %d 条（tickingarea/清理掉落物，不计建筑放置失败）\n", n)
+	}
 	if a.busy.Load() {
 		fmt.Println("  导入进行中")
 	}

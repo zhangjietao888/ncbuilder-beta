@@ -68,3 +68,12 @@ func TestModernizeBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestStandardStairCanonicalStateFallsBackToPlainBlock(t *testing.T) {
+	// Live NetEase receipt rejected this canonical state even without legacy_data.
+	// Until a server-accepted orientation form is found, stairs must be plain.
+	got := modernizeBlock("spruce_stairs", `["upside_down_bit":0,"weirdo_direction":1]`)
+	if got != "minecraft:spruce_stairs" {
+		t.Fatalf("spruce stair state still sent to server: got %q", got)
+	}
+}
