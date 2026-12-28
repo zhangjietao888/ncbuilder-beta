@@ -14,9 +14,17 @@
 
 网易《我的世界》中国版租赁服的建筑导入导出工具。命令行程序，二进制名 `nc`。
 
-当前版本：`nc 1.0.2 beta6`
+当前版本：`nc 1.0.2 beta7`
 
 把一个本地建筑文件按片导入租赁服世界，并按需把服务端区域导出为 `.mcworld`。
+
+## 1.0.2 beta7：方块状态类型化、支撑分阶段放置与已知问题清单
+
+本版聚合 beta6 之后已提交源码的修复：映射载入时恢复真正布尔类型；楼梯、门、床、活板门、灯笼等状态使用正确字面量；新增支撑方块分阶段放置、二阶依附延迟和阶段沉降；修正小麦 `growth`、门方向和上下半、铁砧兼容回退；新增容器 NBT 降级、命令方块 staging、未读回确认统计以及离线 NBT 审计工具。
+
+**这不是“全部方块与 NBT 已保真”的版本。** 当前明确未解决的问题包括：默认容器恢复丢失改名、附魔、Lore、嵌套物品等复杂 NBT；旗帜只保留外壳不保留图案；告示牌文字大量为空；多数实体自定义名称丢失；盆栽植物、多种花卉/作物、门、工作台、铁砧等仍可能在自动导入后缺失；命令方块默认关闭自动执行，精确模式未验收。
+
+完整问题清单、实验通道失败结果和安全警告见 [`更新报告-1.0.2-beta7.md`](更新报告-1.0.2-beta7.md)。
 
 ## 1.0.2 beta6：方块状态热修、先传送后建常加载区、批量失败即跳过
 
@@ -108,7 +116,7 @@ Linux     /usr/local/bin/nc（有写权限时）或 ~/.local/bin/nc
 装指定版本：
 
 ```sh
-NC_VERSION=v1.0.2-beta6 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
+NC_VERSION=v1.0.2-beta7 curl -fsSL https://raw.githubusercontent.com/zhangjietao888/ncbuilder-beta/main/install.sh | bash
 ```
 
 不联网时先手动下 tar.gz，再本地装：
@@ -141,7 +149,7 @@ nc -v
 输出三行：
 
 ```
-nc 1.0.2 beta6
+nc 1.0.2 beta7
 构建时间：2026-12-26T18:11:53+08:00
 目标平台：linux/arm64
 ```

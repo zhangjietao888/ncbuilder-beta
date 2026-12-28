@@ -11,6 +11,11 @@ import "runtime"
 // 平时改代码不更新版本号；只有同步到 GitHub 的 beta 线（ncbuilder-beta
 // 仓库）时才更新版本号（1.0.2 beta1 → 1.0.2 beta2 …）。
 //
+// 1.0.2 beta7 —— 2026-12-28
+// 汇总：类型化 Bedrock 布尔状态；门/铁砧/小麦/床转换与依赖分阶段放置；
+// 容器 NBT 降级、命令方块 staging、未读回确认统计；离线 NBT 比较与审计。
+// 本版明确保留未解决的容器复杂 NBT、旗帜图案、告示牌、改名及部分方块缺失问题。
+//
 // 1.0.2 beta6 —— 2026-12-27
 // 修复 legacy_data / Sponge 流式调色板未规范化；保留 Bedrock 状态命名空间；
 // Bedrock布尔状态按 true/false 输出，恢复楼梯/门/灯具等状态；批量中先 TP 到目标片，再建常加载区，再预清空/放置；
@@ -36,7 +41,7 @@ import "runtime"
 //   - 保存的密码重登复用首次登录的安全验证提示
 //   - 重登失败立即停下，不再拿旧 token 去检索再触发一次重登
 //   - 登录 403 响应里的 verify_url 解析出来并打印，用户浏览器完成验证后回车重试
-const Version = "1.0.2 beta6"
+const Version = "1.0.2 beta7"
 
 // BuildTime 构建时间，由编译参数注入：
 //
